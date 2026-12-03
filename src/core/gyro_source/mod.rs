@@ -8,6 +8,7 @@ mod canon;
 mod motioncam;
 mod per_frame;
 mod segments;
+mod quaternion_cleanup;
 pub mod splines;
 pub mod optical_correction;
 pub use file_metadata::*;
@@ -700,6 +701,14 @@ impl GyroSource {
 
                 if lens_positions.is_empty() && !crop_score.is_empty() && crop_score.len() == quats.len() {
                     lens_positions = quats.iter().zip(crop_score.iter()).map(|((ts, _), crop)| (*ts, *crop)).collect();
+                }
+
+                // DJI air units can carry ringing in their fused attitude (see `quaternion_cleanup`).
+                // Clean it before anything downstream integrates or smooths it.
+                if input.camera_type() == "DJI" {
+                    if let Some(stats) = quaternion_cleanup::clean_quaternions(&mut quats) {
+                        log::info!("DJI gyro cleanup: {stats}");
+                    }
                 }
 
                 quaternions = quats;
