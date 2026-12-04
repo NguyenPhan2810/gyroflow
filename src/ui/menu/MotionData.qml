@@ -320,6 +320,16 @@ MenuItem {
         }
     }
     CheckBoxWithContent {
+        id: vibfiltercb;
+        text: qsTr("Vibration filter");
+        checked: true;
+        tooltip: qsTr("Remove motor/prop vibration and airframe motion from DJI attitude data (O4 Lite/Pro). Applies only to files that carry DJI quaternions.");
+        onCheckedChanged: {
+            controller.set_vibration_filter(checked);
+            Qt.callLater(controller.recompute_gyro);
+        }
+    }
+    CheckBoxWithContent {
         id: opticalcb;
         text: qsTr("Optical correction");
         tooltip: qsTr("Measure the camera rotation from the video and correct the motion data where they disagree, e.g. gyro errors caused by vibration. Only the trim range is analyzed.");

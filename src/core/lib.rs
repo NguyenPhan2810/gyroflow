@@ -1398,6 +1398,10 @@ impl StabilizationManager {
     pub fn set_imu_lpf(&self, lpf: f64) {
         self.gyro.write().imu_transforms.imu_lpf = lpf;
     }
+    /// Enables or disables the DJI quaternion vibration cleanup (`quaternion_cleanup`)
+    pub fn set_vibration_filter(&self, v: bool) {
+        self.gyro.write().no_vibration_filter = !v;
+    }
     pub fn set_imu_median_filter(&self, size: i32) {
         self.gyro.write().imu_transforms.imu_mf = size;
     }

@@ -85,6 +85,9 @@ pub struct GyroSource {
 
     pub use_gravity_vectors: bool,
     pub horizon_lock_integration_method: i32,
+    /// Turned off by the motion data panel's Vibration filter (`set_vibration_filter`): the DJI
+    /// quaternion cleanup is skipped and the attitude is integrated as the file states it
+    pub no_vibration_filter: bool,
 
     pub max_angles: (f64, f64, f64), // (pitch, yaw, roll) in deg
 
@@ -327,6 +330,7 @@ impl GyroSource {
             smoothed_quaternions: Default::default(),
             use_gravity_vectors: self.use_gravity_vectors,
             horizon_lock_integration_method: self.horizon_lock_integration_method,
+            no_vibration_filter: self.no_vibration_filter,
             max_angles: self.max_angles,
             smoothing_status: self.smoothing_status.clone(),
             prevent_recompute: self.prevent_recompute,
@@ -701,14 +705,6 @@ impl GyroSource {
 
                 if lens_positions.is_empty() && !crop_score.is_empty() && crop_score.len() == quats.len() {
                     lens_positions = quats.iter().zip(crop_score.iter()).map(|((ts, _), crop)| (*ts, *crop)).collect();
-                }
-
-                // DJI air units can carry ringing in their fused attitude (see `quaternion_cleanup`).
-                // Clean it before anything downstream integrates or smooths it.
-                if input.camera_type() == "DJI" {
-                    if let Some(stats) = quaternion_cleanup::clean_quaternions(&mut quats) {
-                        log::info!("DJI gyro cleanup: {stats}");
-                    }
                 }
 
                 quaternions = quats;
@@ -1092,7 +1088,16 @@ impl GyroSource {
         self.refresh_segments();
 
         if has_quats {
-            self.quaternions = Arc::new(self.file_metadata.read().quaternions.clone());
+            let mut quats = self.file_metadata.read().quaternions.clone();
+            // DJI air units can carry motor/prop vibration and airframe motion in their fused attitude
+            // (see `quaternion_cleanup`), gated by the motion data panel's Vibration filter. Quaternion
+            // files take this path (not `integrate`), so the cleanup has to run here too.
+            if !self.no_vibration_filter && self.file_metadata.read().detected_source.as_deref().unwrap_or("").starts_with("DJI") {
+                if let Some(stats) = quaternion_cleanup::clean_quaternions(&mut quats) {
+                    log::info!("DJI gyro cleanup: {stats}");
+                }
+            }
+            self.quaternions = Arc::new(quats);
             self.integration_method = 0;
         }
 
@@ -1106,6 +1111,15 @@ impl GyroSource {
     }
     pub fn integrate(&mut self) {
         let file_metadata = self.file_metadata.read();
+        // DJI air units can carry motor/prop vibration and airframe motion in their fused attitude
+        // (see `quaternion_cleanup`). Cleaning happens here rather than when the file's metadata is
+        // parsed, so the motion data panel's Vibration filter can skip it and recompute.
+        let mut quats_source = file_metadata.quaternions.clone();
+        if !self.no_vibration_filter && file_metadata.detected_source.as_deref().unwrap_or("").starts_with("DJI") {
+            if let Some(stats) = quaternion_cleanup::clean_quaternions(&mut quats_source) {
+                log::info!("DJI gyro cleanup: {stats}");
+            }
+        }
         // A video cut from recordings is integrated segment by segment, each from its own data: its motion is of another
         // moment than the segment's before it, and an integration across the boundary would carry that one's
         // orientation, bias and filter state into it (`segments`)
@@ -1125,7 +1139,7 @@ impl GyroSource {
                     }
                 }
                 let mut integrated = per_piece(pieces, |range, r| {
-                    let quats = of_piece(&file_metadata.quaternions, &range, r);
+                    let quats = of_piece(&quats_source, &range, r);
                     let duration_ms = self.piece_duration_ms(r);
                     let mut quats = if gopro {
                         QuaternionConverter::convert(self.horizon_lock_integration_method, &quats, &of_piece(image_orientations, &range, r), imu_slice(raw_imu, &range), duration_ms)
