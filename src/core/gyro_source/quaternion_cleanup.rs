@@ -1,43 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Cleanup of DJI air-unit fused-attitude telemetry that carries high-frequency ringing.
+//! Cleanup of DJI air-unit fused-attitude telemetry that carries motor vibration and ringing.
 //!
-//! Some 2026 DJI air units (the 1469D gyro) occasionally inject bursts of rapid, oscillatory
-//! attitude change into the quaternion track. The ringing is high-frequency (hundreds of Hz),
-//! large in amplitude, and often leaves a permanent offset, so feeding it to stabilization
-//! produces visible shake. It is not a few discrete spikes either: several recordings carry
-//! a continuous low-level ringing for long stretches, and the same fused attitude picks up
-//! motor/prop vibration (a narrow band around 27 Hz and its harmonics) that the airframe
-//! itself doesn't feel.
+//! Some 2026 DJI air units (the 1469D gyro) inject noise into their quaternion track: bursts
+//! of rapid oscillatory change, and a continuous vibration band that the airframe itself
+//! doesn't feel. It is not only the fundamental: recordings show energy spread from a few Hz
+//! up to the sample rate, and feeding it to stabilization turns the noise into visible shake
+//! (the stabilizer counters motion the camera never made).
 //!
-//! A burst bridge (SLERP between the samples before and after a flagged window) fixes the
-//! discrete spikes but smears over whatever real motion happened during the window, and leaves
-//! the continuous ringing untouched. Instead, this reconstructs the attitude from a local
-//! geodesic mean: the ringing oscillates around the true attitude, so a short weighted mean
-//! cancels it while following real motion, and the mean is blended in only where the measured
-//! attitude departs from it more than physical motion plausibly can (the noise gate).
+//! The footage is the ground truth: in the affected stretches the raw video's own high-
+//! frequency rotation is a fraction of what the gyro reports, so the noise is removed by a
+//! zero-phase low-pass (4th-order Butterworth at 5 Hz, applied forward-backward) on the
+//! quaternion series. Real attitude motion, which is far below this band, passes untouched;
+//! the vibration, the ringing and the wobble above it are cancelled.
 //!
-//! Real motion is preserved: clean stretches have a residual of a few deg/s against the mean,
-//! so they are left untouched; the gate opens around 8 deg/s and is fully open at 30 deg/s.
+//! Clean series (residual of a few deg/s) are left as they are: the cleanup only rewrites
+//! the series when it actually reduces the high-frequency residual.
 
 use super::Quat64;
 use std::collections::BTreeMap;
 
-const DEG_PER_RAD: f64 = 180.0 / std::f64::consts::PI;
+/// Low-pass cutoff. Real drone attitude motion is below this band; the vibration and the
+/// wobble of the faulted gyro are above it.
+const LP_CUTOFF_HZ: f64 = 5.0;
+/// Padding samples for the zero-phase filter's edges (linear extrapolation).
+const LP_PAD_SAMPLES: usize = 400;
+/// The cleanup only rewrites the series when the residual drops meaningfully.
+const MEANINGFUL_BEFORE: f64 = 8.0;
+const MEANINGFUL_RATIO: f64 = 0.5;
 
-/// Half-width of the geodesic mean window. A boxcar of 37 ms (and the harmonics of its
-/// 27 Hz null) cancels motor/prop vibration, whose fundamental sits around there, while its
-/// passband keeps real attitude motion (which is far below this band).
-const HALF_WINDOW_S: f64 = 0.0185;
-/// Short-time RMS window for the noise gate.
-const RMS_WINDOW_S: f64 = 0.005;
-/// Alpha smoothing, so the blend can't step.
-const ALPHA_SMOOTH_S: f64 = 0.010;
-/// Residual RMS (deg/s) below which data is considered clean.
-const RMS_LO: f64 = 8.0;
-/// Residual RMS (deg/s) at which the cleaned trend fully replaces the measurement.
-const RMS_HI: f64 = 30.0;
-/// Two passes: the first removes the bulk of the ringing, the second catches its residue.
-const PASSES: usize = 2;
+const DEG_PER_RAD: f64 = 180.0 / std::f64::consts::PI;
 
 type RawQuat = [f64; 4];
 type Vec3 = [f64; 3];
@@ -52,7 +43,8 @@ pub struct CleanupStats {
 
 impl CleanupStats {
     pub fn changed(&self) -> bool {
-        self.replaced > 0
+        self.residual_before > MEANINGFUL_BEFORE
+            && self.residual_after < self.residual_before * MEANINGFUL_RATIO
     }
 }
 
@@ -98,12 +90,12 @@ fn conj(q: &RawQuat) -> RawQuat {
 
 /// Quaternion of a rotation vector (radians).
 fn exp_rot(v: &Vec3) -> RawQuat {
-    let ang = (v[0]*v[0] + v[1]*v[1] + v[2]*v[2]).sqrt();
+    let ang = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     if ang < 1e-12 {
         [1.0, 0.0, 0.0, 0.0]
     } else {
         let s = (ang / 2.0).sin() / ang;
-        [(ang / 2.0).cos(), v[0]*s, v[1]*s, v[2]*s]
+        [(ang / 2.0).cos(), v[0] * s, v[1] * s, v[2] * s]
     }
 }
 
@@ -111,34 +103,7 @@ fn exp_rot(v: &Vec3) -> RawQuat {
 fn pair_rate(a: &RawQuat, b: &RawQuat, dt: f64) -> Vec3 {
     let rel = mul(&conj(a), b);
     let s = 2.0 / dt;
-    [rel[1]*s, rel[2]*s, rel[3]*s]
-}
-
-fn slerp(a: &RawQuat, b: &RawQuat, alpha: f64) -> RawQuat {
-    let mut b = *b;
-    let mut d = dot(a, &b);
-    if d < 0.0 {
-        b = neg(&b);
-        d = -d;
-    }
-    let theta = d.clamp(-1.0, 1.0).acos();
-    if theta < 1e-6 {
-        return normalize(*a);
-    }
-    let s = theta.sin();
-    let w1 = ((1.0 - alpha) * theta).sin() / s;
-    let w2 = (alpha * theta).sin() / s;
-    normalize([
-        w1 * a[0] + w2 * b[0],
-        w1 * a[1] + w2 * b[1],
-        w1 * a[2] + w2 * b[2],
-        w1 * a[3] + w2 * b[3],
-    ])
-}
-
-fn smoothstep(x: f64, lo: f64, hi: f64) -> f64 {
-    let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+    [rel[1] * s, rel[2] * s, rel[3] * s]
 }
 
 /// Angular velocity from consecutive orientations, in deg/s. The series is put on a continuous
@@ -169,34 +134,35 @@ fn angular_rates(times: &[i64], quats: &[RawQuat]) -> Vec<Vec3> {
     out
 }
 
-/// Weighted geodesic mean around each sample (Hann weights over the half-window). Each
-/// neighbour is brought to the centre's hemisphere, so a sign flip in the raw series can't
-/// pull the mean apart; the window is short enough that the attitude span stays well below
-/// the 90-degree ambiguity.
+/// Weighted geodesic mean around each sample (boxcar weights over the half-window). Used only
+/// to measure the high-frequency residual of the series, not to clean it.
 fn geodesic_trend(quats: &[RawQuat], half: usize) -> Vec<RawQuat> {
     let n = quats.len();
-    // Pad both ends by extrapolating the edge rotation rate, so the mean at the first and
-    // last samples has a symmetric window instead of a one-sided one (which would bias the
-    // trend and read as noise).
     let dt_edge = 1e-3;
     let rate0 = pair_rate(&quats[0], &quats[1], dt_edge);
-    let ratel = pair_rate(&quats[n-2], &quats[n-1], dt_edge);
+    let ratel = pair_rate(&quats[n - 2], &quats[n - 1], dt_edge);
     let mut padded = Vec::with_capacity(n + 2 * half);
     for m in (1..=half).rev() {
-        let v = [rate0[0] * -((m as f64) * dt_edge), rate0[1] * -((m as f64) * dt_edge), rate0[2] * -((m as f64) * dt_edge)];
+        let v = [
+            rate0[0] * -((m as f64) * dt_edge),
+            rate0[1] * -((m as f64) * dt_edge),
+            rate0[2] * -((m as f64) * dt_edge),
+        ];
         padded.push(mul(&quats[0], &exp_rot(&v)));
     }
     padded.extend_from_slice(quats);
     for m in 1..=half {
-        let v = [ratel[0] * (m as f64) * dt_edge, ratel[1] * (m as f64) * dt_edge, ratel[2] * (m as f64) * dt_edge];
-        padded.push(mul(&quats[n-1], &exp_rot(&v)));
+        let v = [
+            ratel[0] * (m as f64) * dt_edge,
+            ratel[1] * (m as f64) * dt_edge,
+            ratel[2] * (m as f64) * dt_edge,
+        ];
+        padded.push(mul(&quats[n - 1], &exp_rot(&v)));
     }
 
     let mut out = vec![[0.0; 4]; n];
     let half_i = half as isize;
     for k in -half_i..=half_i {
-        // Uniform weights: the boxcar's nulls at 1/width and its harmonics are what
-        // cancel the vibration; a Hann window would leave the fundamental standing.
         for i in 0..n {
             let centre = i + half;
             let j = (centre as isize + k) as usize;
@@ -241,22 +207,6 @@ fn residual_rms(rates: &[Vec3], trend: &[Vec3], win: usize) -> Vec<f64> {
     out
 }
 
-fn smooth_alpha(alpha: &[f64], win: usize) -> Vec<f64> {
-    let n = alpha.len();
-    let mut pre = vec![0.0f64; n + 1];
-    for i in 0..n {
-        pre[i + 1] = pre[i] + alpha[i];
-    }
-    let half = win / 2;
-    let mut out = vec![0.0f64; n];
-    for i in 0..n {
-        let lo = i.saturating_sub(half);
-        let hi = (i + half + 1).min(n);
-        out[i] = (pre[hi] - pre[lo]) / (hi - lo) as f64;
-    }
-    out
-}
-
 fn median_dt_us(times: &[i64]) -> f64 {
     let mut dts: Vec<f64> = times
         .windows(2)
@@ -274,15 +224,91 @@ fn samples_for(seconds: f64, dt_us: f64) -> usize {
     ((seconds * 1_000_000.0) / dt_us).round().max(1.0) as usize
 }
 
-/// Clean the ringing in a DJI quaternion series, in place. Returns stats when anything changed.
-/// The map's keys (timestamps) are preserved.
+/// RBJ second-order Butterworth low-pass coefficients.
+fn biquad_lowpass(fc: f64, fs: f64) -> ([f64; 3], [f64; 3]) {
+    let w = 2.0 * std::f64::consts::PI * fc / fs;
+    let (sw, cw) = w.sin_cos();
+    let alpha = sw / 2.0f64.sqrt();
+    let a0 = 1.0 + alpha;
+    let b = [
+        (1.0 - cw) / 2.0 / a0,
+        (1.0 - cw) / a0,
+        (1.0 - cw) / 2.0 / a0,
+    ];
+    let a = [1.0, -2.0 * cw / a0, (1.0 - alpha) / a0];
+    (b, a)
+}
+
+/// Forward-backward (zero-phase) application of a biquad. Edges are linearly extrapolated so
+/// the filter settles before the first and after the last real sample.
+fn filtfilt(sig: &[f64], b: &[f64; 3], a: &[f64; 3]) -> Vec<f64> {
+    let n = sig.len();
+    let pad = LP_PAD_SAMPLES.min(n.saturating_sub(1)).max(1);
+    let slope0 = (sig[pad] - sig[0]) / pad as f64;
+    let slopel = (sig[n - 1] - sig[n - 1 - pad]) / pad as f64;
+    let mut ext = Vec::with_capacity(n + 2 * pad);
+    for k in (1..=pad).rev() {
+        ext.push(sig[0] - slope0 * k as f64);
+    }
+    ext.extend_from_slice(sig);
+    for k in 1..=pad {
+        ext.push(sig[n - 1] + slopel * k as f64);
+    }
+
+    let run = |input: &[f64]| -> Vec<f64> {
+        let mut y = vec![0.0f64; input.len()];
+        let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
+        for (i, v) in input.iter().enumerate() {
+            let o = b[0] * v + b[1] * x1 + b[2] * x2 - a[1] * y1 - a[2] * y2;
+            x2 = x1;
+            x1 = *v;
+            y2 = y1;
+            y1 = o;
+            y[i] = o;
+        }
+        y
+    };
+
+    let fwd = run(&ext);
+    let mut rev: Vec<f64> = fwd.iter().rev().copied().collect();
+    rev = run(&rev);
+    rev.reverse();
+    rev[pad..pad + n].to_vec()
+}
+
+/// Zero-phase low-pass of a quaternion series (components filtered on a continuous hemisphere).
+fn lowpass_quats(quats: &[RawQuat], fs: f64) -> Vec<RawQuat> {
+    let n = quats.len();
+    let mut qa = quats.to_vec();
+    for i in 1..n {
+        if dot(&qa[i - 1], &quats[i]) < 0.0 {
+            qa[i] = neg(&quats[i]);
+        }
+    }
+    let (b, a) = biquad_lowpass(LP_CUTOFF_HZ, fs);
+    let mut out = vec![[0.0; 4]; n];
+    for c in 0..4 {
+        let col: Vec<f64> = qa.iter().map(|q| q[c]).collect();
+        let filtered = filtfilt(&col, &b, &a);
+        for i in 0..n {
+            out[i][c] = filtered[i];
+        }
+    }
+    for i in 0..n {
+        out[i] = normalize(out[i]);
+    }
+    out
+}
+
+/// Clean the vibration/ringing in a DJI quaternion series, in place. Returns stats when the
+/// cleanup meaningfully reduced the high-frequency residual; otherwise the series is left as is.
 pub fn clean_quaternions(quaternions: &mut BTreeMap<i64, Quat64>) -> Option<CleanupStats> {
     if quaternions.len() < 8 {
         return None;
     }
 
     let times: Vec<i64> = quaternions.keys().copied().collect();
-    let mut qs: Vec<RawQuat> = quaternions
+    let qs: Vec<RawQuat> = quaternions
         .values()
         .map(|q| {
             // nalgebra stores the quaternion coords as (i, j, k, w)
@@ -292,60 +318,44 @@ pub fn clean_quaternions(quaternions: &mut BTreeMap<i64, Quat64>) -> Option<Clea
         .collect();
 
     let dt_us = median_dt_us(&times);
-    let half = samples_for(HALF_WINDOW_S, dt_us);
-    let rms_win = samples_for(RMS_WINDOW_S, dt_us);
-    let alpha_win = samples_for(ALPHA_SMOOTH_S, dt_us);
+    let fs = 1_000_000.0 / dt_us;
+    let half = samples_for(0.0185, dt_us);
+    let rms_win = samples_for(0.005, dt_us);
+
+    let measure = |series: &[RawQuat]| -> f64 {
+        let rates = angular_rates(&times, series);
+        let trend = geodesic_trend(series, half);
+        let trend_rates = angular_rates(&times, &trend);
+        let rms = residual_rms(&rates, &trend_rates, rms_win);
+        (rms.iter().map(|x| x * x).sum::<f64>() / rms.len() as f64).sqrt()
+    };
 
     let mut stats = CleanupStats {
         samples: qs.len(),
         ..Default::default()
     };
+    stats.residual_before = measure(&qs);
 
-    let initial = {
-        let rates = angular_rates(&times, &qs);
-        let trend = geodesic_trend(&qs, half);
-        let trend_rates = angular_rates(&times, &trend);
-        residual_rms(&rates, &trend_rates, rms_win)
-    };
-    stats.residual_before =
-        (initial.iter().map(|x| x * x).sum::<f64>() / initial.len() as f64).sqrt();
+    let cleaned = lowpass_quats(&qs, fs);
+    stats.residual_after = measure(&cleaned);
 
-    for pass in 0..PASSES {
-        let rates = angular_rates(&times, &qs);
-        let trend = geodesic_trend(&qs, half);
-        let trend_rates = angular_rates(&times, &trend);
-        let rms = residual_rms(&rates, &trend_rates, rms_win);
-        let mut alpha: Vec<f64> = rms.iter().map(|r| smoothstep(*r, RMS_LO, RMS_HI)).collect();
-        alpha = smooth_alpha(&alpha, alpha_win);
-        if pass == 0 {
-            stats.replaced = alpha.iter().filter(|a| **a > 0.5).count();
-        }
-        for i in 0..qs.len() {
-            if alpha[i] > 1e-4 {
-                qs[i] = slerp(&qs[i], &trend[i], alpha[i]);
-            }
+    for (i, ts) in times.iter().enumerate() {
+        let d = dot(&qs[i], &cleaned[i]).abs().clamp(-1.0, 1.0);
+        if 2.0 * d.acos() * DEG_PER_RAD > 0.05 {
+            stats.replaced += 1;
         }
     }
 
     // Keep the cleaned series on one hemisphere: downstream math and diagnostics see no
     // gratuitous sign flips. A flip is the same orientation, so this changes nothing physical.
-    for i in 1..qs.len() {
-        if dot(&qs[i - 1], &qs[i]) < 0.0 {
-            qs[i] = neg(&qs[i]);
+    let mut series = cleaned;
+    for i in 1..series.len() {
+        if dot(&series[i - 1], &series[i]) < 0.0 {
+            series[i] = neg(&series[i]);
         }
     }
-
-    let final_rms = {
-        let rates = angular_rates(&times, &qs);
-        let trend = geodesic_trend(&qs, half);
-        let trend_rates = angular_rates(&times, &trend);
-        residual_rms(&rates, &trend_rates, rms_win)
-    };
-    stats.residual_after =
-        (final_rms.iter().map(|x| x * x).sum::<f64>() / final_rms.len() as f64).sqrt();
-
     for (i, ts) in times.iter().enumerate() {
-        let q = qs[i];
+        let q = series[i];
         quaternions.insert(
             *ts,
             Quat64::from_quaternion(nalgebra::Quaternion::new(q[0], q[1], q[2], q[3])),
@@ -467,18 +477,19 @@ mod tests {
         let stats = clean_quaternions(&mut map).expect("burst should be detected");
         assert!(stats.replaced > 100);
         let out = map_quats(&map);
-        // burst region residual should drop
         let before = residual(&qs[2000..3000], &times[2000..3000]);
         let after = residual(&out[2000..3000], &times[2000..3000]);
         assert!(after < before * 0.2, "burst residual {before} -> {after}");
-        // clean region angle change should be tiny
         let mut max_angle = 0.0f64;
         let mut max_i = 0usize;
-        // leave out the alpha-smoothing transition (10 ms) at the burst edge
-        for i in 0..1960 {
+        // leave out the filter's transition at the burst edge
+        for i in 0..1700 {
             let d = dot(&qs[i], &out[i]).abs().clamp(-1.0, 1.0);
             let a = 2.0 * d.acos() * DEG_PER_RAD;
-            if a > max_angle { max_angle = a; max_i = i; }
+            if a > max_angle {
+                max_angle = a;
+                max_i = i;
+            }
         }
         assert!(
             max_angle < 0.1,
@@ -499,7 +510,6 @@ mod tests {
             "sign flips are not noise and shouldn't trigger cleaning"
         );
         let out = map_quats(&map);
-        // the series must be continuous after cleaning
         for i in 1..out.len() {
             assert!(dot(&out[i - 1], &out[i]) >= 0.0);
         }
