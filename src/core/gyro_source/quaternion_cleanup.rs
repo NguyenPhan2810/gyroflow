@@ -9,7 +9,7 @@
 //!
 //! The footage is the ground truth: in the affected stretches the raw video's own high-
 //! frequency rotation is a fraction of what the gyro reports, so the noise is removed by a
-//! zero-phase low-pass (4th-order Butterworth at 1 Hz, applied forward-backward) on the
+//! zero-phase low-pass (4th-order Butterworth at 0.5 Hz, applied forward-backward) on the
 //! quaternion series. Real attitude motion, which is far below this band, passes untouched;
 //! the vibration, the ringing and the wobble above it are cancelled.
 //!
@@ -19,10 +19,10 @@
 use super::Quat64;
 use std::collections::BTreeMap;
 
-/// Low-pass cutoff. DJI gimbals decouple the camera from the aircraft above ~1 Hz, so the
+/// Low-pass cutoff. DJI gimbals decouple the camera from the aircraft even below 1 Hz, so the
 /// camera's real motion is below this band; the vibration, the ringing and the aircraft's
-/// low-frequency hover motion (which the gimbal cancels and the footage does not feel) are above it.
-const LP_CUTOFF_HZ: f64 = 1.0;
+/// hover motion (which the gimbal cancels and the footage does not feel) are above it.
+const LP_CUTOFF_HZ: f64 = 0.5;
 /// Padding samples for the zero-phase filter's edges (linear extrapolation).
 const LP_PAD_SAMPLES: usize = 4000;
 /// The cleanup only rewrites the series when the residual drops meaningfully.
