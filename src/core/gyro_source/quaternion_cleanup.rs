@@ -9,7 +9,7 @@
 //!
 //! The footage is the ground truth: in the affected stretches the raw video's own high-
 //! frequency rotation is a fraction of what the gyro reports, so the noise is removed by a
-//! zero-phase low-pass (4th-order Butterworth at 5 Hz, applied forward-backward) on the
+//! zero-phase low-pass (4th-order Butterworth at 1 Hz, applied forward-backward) on the
 //! quaternion series. Real attitude motion, which is far below this band, passes untouched;
 //! the vibration, the ringing and the wobble above it are cancelled.
 //!
@@ -19,11 +19,12 @@
 use super::Quat64;
 use std::collections::BTreeMap;
 
-/// Low-pass cutoff. Real drone attitude motion is below this band; the vibration and the
-/// wobble of the faulted gyro are above it.
-const LP_CUTOFF_HZ: f64 = 5.0;
+/// Low-pass cutoff. DJI gimbals decouple the camera from the aircraft above ~1 Hz, so the
+/// camera's real motion is below this band; the vibration, the ringing and the aircraft's
+/// low-frequency hover motion (which the gimbal cancels and the footage does not feel) are above it.
+const LP_CUTOFF_HZ: f64 = 1.0;
 /// Padding samples for the zero-phase filter's edges (linear extrapolation).
-const LP_PAD_SAMPLES: usize = 400;
+const LP_PAD_SAMPLES: usize = 4000;
 /// The cleanup only rewrites the series when the residual drops meaningfully.
 const MEANINGFUL_BEFORE: f64 = 8.0;
 const MEANINGFUL_RATIO: f64 = 0.5;
@@ -239,25 +240,14 @@ fn biquad_lowpass(fc: f64, fs: f64) -> ([f64; 3], [f64; 3]) {
     (b, a)
 }
 
-/// Forward-backward (zero-phase) application of a biquad. Edges are linearly extrapolated so
-/// the filter settles before the first and after the last real sample.
+/// Forward-backward (zero-phase) application of a biquad.
 fn filtfilt(sig: &[f64], b: &[f64; 3], a: &[f64; 3]) -> Vec<f64> {
-    let n = sig.len();
-    let pad = LP_PAD_SAMPLES.min(n.saturating_sub(1)).max(1);
-    let slope0 = (sig[pad] - sig[0]) / pad as f64;
-    let slopel = (sig[n - 1] - sig[n - 1 - pad]) / pad as f64;
-    let mut ext = Vec::with_capacity(n + 2 * pad);
-    for k in (1..=pad).rev() {
-        ext.push(sig[0] - slope0 * k as f64);
-    }
-    ext.extend_from_slice(sig);
-    for k in 1..=pad {
-        ext.push(sig[n - 1] + slopel * k as f64);
-    }
-
     let run = |input: &[f64]| -> Vec<f64> {
         let mut y = vec![0.0f64; input.len()];
-        let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
+        // Warm-start the state at the first sample: a zero state turns the series' own value into a
+        // step, whose tail would leak into the first real samples as a false rotation.
+        let x0 = *input.first().unwrap_or(&0.0);
+        let (mut x1, mut x2, mut y1, mut y2) = (x0, x0, x0, x0);
         for (i, v) in input.iter().enumerate() {
             let o = b[0] * v + b[1] * x1 + b[2] * x2 - a[1] * y1 - a[2] * y2;
             x2 = x1;
@@ -269,14 +259,16 @@ fn filtfilt(sig: &[f64], b: &[f64; 3], a: &[f64; 3]) -> Vec<f64> {
         y
     };
 
-    let fwd = run(&ext);
+    let fwd = run(sig);
     let mut rev: Vec<f64> = fwd.iter().rev().copied().collect();
     rev = run(&rev);
     rev.reverse();
-    rev[pad..pad + n].to_vec()
+    rev
 }
 
 /// Zero-phase low-pass of a quaternion series (components filtered on a continuous hemisphere).
+/// Both ends are padded by continuing the edge rotation rate, so the filter settles with the
+/// series' own motion instead of a linear approximation of the quaternion components.
 fn lowpass_quats(quats: &[RawQuat], fs: f64) -> Vec<RawQuat> {
     let n = quats.len();
     let mut qa = quats.to_vec();
@@ -285,13 +277,36 @@ fn lowpass_quats(quats: &[RawQuat], fs: f64) -> Vec<RawQuat> {
             qa[i] = neg(&quats[i]);
         }
     }
+    let pad = LP_PAD_SAMPLES.min(n.saturating_sub(1)).max(1);
+    let dt_edge = 1.0 / fs;
+    let rate0 = pair_rate(&qa[0], &qa[1], dt_edge);
+    let ratel = pair_rate(&qa[n - 2], &qa[n - 1], dt_edge);
+    let mut padded = Vec::with_capacity(n + 2 * pad);
+    for m in (1..=pad).rev() {
+        let v = [
+            rate0[0] * -((m as f64) * dt_edge),
+            rate0[1] * -((m as f64) * dt_edge),
+            rate0[2] * -((m as f64) * dt_edge),
+        ];
+        padded.push(mul(&qa[0], &exp_rot(&v)));
+    }
+    padded.extend_from_slice(&qa);
+    for m in 1..=pad {
+        let v = [
+            ratel[0] * (m as f64) * dt_edge,
+            ratel[1] * (m as f64) * dt_edge,
+            ratel[2] * (m as f64) * dt_edge,
+        ];
+        padded.push(mul(&qa[n - 1], &exp_rot(&v)));
+    }
+
     let (b, a) = biquad_lowpass(LP_CUTOFF_HZ, fs);
     let mut out = vec![[0.0; 4]; n];
     for c in 0..4 {
-        let col: Vec<f64> = qa.iter().map(|q| q[c]).collect();
+        let col: Vec<f64> = padded.iter().map(|q| q[c]).collect();
         let filtered = filtfilt(&col, &b, &a);
         for i in 0..n {
-            out[i][c] = filtered[i];
+            out[i][c] = filtered[pad + i];
         }
     }
     for i in 0..n {
