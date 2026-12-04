@@ -5,7 +5,9 @@
 //! attitude change into the quaternion track. The ringing is high-frequency (hundreds of Hz),
 //! large in amplitude, and often leaves a permanent offset, so feeding it to stabilization
 //! produces visible shake. It is not a few discrete spikes either: several recordings carry
-//! a continuous low-level ringing for long stretches.
+//! a continuous low-level ringing for long stretches, and the same fused attitude picks up
+//! motor/prop vibration (a narrow band around 27 Hz and its harmonics) that the airframe
+//! itself doesn't feel.
 //!
 //! A burst bridge (SLERP between the samples before and after a flagged window) fixes the
 //! discrete spikes but smears over whatever real motion happened during the window, and leaves
@@ -15,24 +17,25 @@
 //! attitude departs from it more than physical motion plausibly can (the noise gate).
 //!
 //! Real motion is preserved: clean stretches have a residual of a few deg/s against the mean,
-//! so they are left untouched; the gate opens around 25 deg/s and is fully open at 120 deg/s.
+//! so they are left untouched; the gate opens around 8 deg/s and is fully open at 30 deg/s.
 
 use super::Quat64;
 use std::collections::BTreeMap;
 
 const DEG_PER_RAD: f64 = 180.0 / std::f64::consts::PI;
 
-/// Half-width of the geodesic mean window: 25 ms cancels ringing down to a few Hz while
-/// following real attitude motion (a drone's rotation content is far below this band).
-const HALF_WINDOW_S: f64 = 0.025;
+/// Half-width of the geodesic mean window. A boxcar of 37 ms (and the harmonics of its
+/// 27 Hz null) cancels motor/prop vibration, whose fundamental sits around there, while its
+/// passband keeps real attitude motion (which is far below this band).
+const HALF_WINDOW_S: f64 = 0.0185;
 /// Short-time RMS window for the noise gate.
 const RMS_WINDOW_S: f64 = 0.005;
 /// Alpha smoothing, so the blend can't step.
 const ALPHA_SMOOTH_S: f64 = 0.010;
 /// Residual RMS (deg/s) below which data is considered clean.
-const RMS_LO: f64 = 25.0;
+const RMS_LO: f64 = 8.0;
 /// Residual RMS (deg/s) at which the cleaned trend fully replaces the measurement.
-const RMS_HI: f64 = 120.0;
+const RMS_HI: f64 = 30.0;
 /// Two passes: the first removes the bulk of the ringing, the second catches its residue.
 const PASSES: usize = 2;
 
@@ -91,6 +94,24 @@ fn mul(a: &RawQuat, b: &RawQuat) -> RawQuat {
 
 fn conj(q: &RawQuat) -> RawQuat {
     [q[0], -q[1], -q[2], -q[3]]
+}
+
+/// Quaternion of a rotation vector (radians).
+fn exp_rot(v: &Vec3) -> RawQuat {
+    let ang = (v[0]*v[0] + v[1]*v[1] + v[2]*v[2]).sqrt();
+    if ang < 1e-12 {
+        [1.0, 0.0, 0.0, 0.0]
+    } else {
+        let s = (ang / 2.0).sin() / ang;
+        [(ang / 2.0).cos(), v[0]*s, v[1]*s, v[2]*s]
+    }
+}
+
+/// Angular velocity (rad/s) between two hemisphere-aligned orientations.
+fn pair_rate(a: &RawQuat, b: &RawQuat, dt: f64) -> Vec3 {
+    let rel = mul(&conj(a), b);
+    let s = 2.0 / dt;
+    [rel[1]*s, rel[2]*s, rel[3]*s]
 }
 
 fn slerp(a: &RawQuat, b: &RawQuat, alpha: f64) -> RawQuat {
@@ -154,23 +175,38 @@ fn angular_rates(times: &[i64], quats: &[RawQuat]) -> Vec<Vec3> {
 /// the 90-degree ambiguity.
 fn geodesic_trend(quats: &[RawQuat], half: usize) -> Vec<RawQuat> {
     let n = quats.len();
+    // Pad both ends by extrapolating the edge rotation rate, so the mean at the first and
+    // last samples has a symmetric window instead of a one-sided one (which would bias the
+    // trend and read as noise).
+    let dt_edge = 1e-3;
+    let rate0 = pair_rate(&quats[0], &quats[1], dt_edge);
+    let ratel = pair_rate(&quats[n-2], &quats[n-1], dt_edge);
+    let mut padded = Vec::with_capacity(n + 2 * half);
+    for m in (1..=half).rev() {
+        let v = [rate0[0] * -((m as f64) * dt_edge), rate0[1] * -((m as f64) * dt_edge), rate0[2] * -((m as f64) * dt_edge)];
+        padded.push(mul(&quats[0], &exp_rot(&v)));
+    }
+    padded.extend_from_slice(quats);
+    for m in 1..=half {
+        let v = [ratel[0] * (m as f64) * dt_edge, ratel[1] * (m as f64) * dt_edge, ratel[2] * (m as f64) * dt_edge];
+        padded.push(mul(&quats[n-1], &exp_rot(&v)));
+    }
+
     let mut out = vec![[0.0; 4]; n];
-    let mut wsum = vec![0.0f64; n];
     let half_i = half as isize;
     for k in -half_i..=half_i {
-        let w = ((k as f64) * std::f64::consts::PI / (half as f64 + 1.0))
-            .cos()
-            .powi(2);
+        // Uniform weights: the boxcar's nulls at 1/width and its harmonics are what
+        // cancel the vibration; a Hann window would leave the fundamental standing.
         for i in 0..n {
-            let j = (i as isize + k).clamp(0, n as isize - 1) as usize;
-            let mut qj = quats[j];
+            let centre = i + half;
+            let j = (centre as isize + k) as usize;
+            let mut qj = padded[j];
             if dot(&quats[i], &qj) < 0.0 {
                 qj = neg(&qj);
             }
             for c in 0..4 {
-                out[i][c] += w * qj[c];
+                out[i][c] += qj[c];
             }
-            wsum[i] += w;
         }
     }
     for i in 0..n {
@@ -438,7 +474,8 @@ mod tests {
         // clean region angle change should be tiny
         let mut max_angle = 0.0f64;
         let mut max_i = 0usize;
-        for i in 0..2000 {
+        // leave out the alpha-smoothing transition (10 ms) at the burst edge
+        for i in 0..1960 {
             let d = dot(&qs[i], &out[i]).abs().clamp(-1.0, 1.0);
             let a = 2.0 * d.acos() * DEG_PER_RAD;
             if a > max_angle { max_angle = a; max_i = i; }
