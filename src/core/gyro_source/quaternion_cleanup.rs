@@ -9,24 +9,26 @@
 //!
 //! The footage is the ground truth: in the affected stretches the raw video's own high-
 //! frequency rotation is a fraction of what the gyro reports, so the noise is removed by a
-//! zero-phase band-stop (0.2-1 Hz removed, 1-5 Hz kept, above 5 Hz removed) on the
-//! quaternion series. Real attitude motion, which is far below this band, passes untouched;
-//! the vibration, the ringing and the wobble above it are cancelled.
+//! zero-phase low-pass at the vibration edge on the quaternion series. The edge is learned from
+//! the recording and cached per camera/drone: the real attitude motion below it (pans, turbulence,
+//! the airframe's wobble) passes untouched, and the vibration and ringing above it are cancelled.
 //!
 //! Clean series (residual of a few deg/s) are left as they are: the cleanup only rewrites
 //! the series when it actually reduces the high-frequency residual.
 
 use super::Quat64;
+use parking_lot::Mutex;
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
-/// Low-pass cutoff. DJI gimbals decouple the camera from the aircraft even below 1 Hz, so the
-/// camera's real motion is below this band; the vibration, the ringing and the aircraft's
-/// hover motion (which the gimbal cancels and the footage does not feel) are above it.
-const LP_CUTOFF_HZ: f64 = 0.2;
-/// The band-stop's upper edge: the camera's turbulence lives above this, the airframe's wobble below
-const MID_CUTOFF_HZ: f64 = 1.0;
-/// The vibration's lower edge: the motor/prop vibration is above this
-const HIGH_CUTOFF_HZ: f64 = 5.0;
+/// The adaptive cutoff's range: the vibration edge is learned per device from the recording, not
+/// fixed for every camera. Below the floor is the camera's real motion; above the ceiling is
+/// vibration.
+const MIN_CUTOFF_HZ: f64 = 2.0;
+const MAX_CUTOFF_HZ: f64 = 10.0;
+/// A cutoff is above the vibration edge when what it removes is this small: only vibration and
+/// ringing are left above it, while the camera's real motion (pans, turbulence, wobble) stays.
+const VIBRATION_ANGLE_LIMIT: f64 = 0.9;
 /// Padding samples for the zero-phase filter's edges (linear extrapolation).
 const LP_PAD_SAMPLES: usize = 16000;
 /// The cleanup only rewrites the series when the residual drops meaningfully.
@@ -44,6 +46,7 @@ pub struct CleanupStats {
     pub replaced: usize,
     pub residual_before: f64,
     pub residual_after: f64,
+    pub cutoff_hz: f64,
 }
 
 impl CleanupStats {
@@ -57,8 +60,8 @@ impl std::fmt::Display for CleanupStats {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} of {} samples cleaned, residual RMS {:.0} -> {:.0} deg/s",
-            self.replaced, self.samples, self.residual_before, self.residual_after
+            "{} of {} samples cleaned at {:.1} Hz, residual RMS {:.0} -> {:.0} deg/s",
+            self.replaced, self.samples, self.cutoff_hz, self.residual_before, self.residual_after
         )
     }
 }
@@ -319,24 +322,6 @@ fn lowpass_quats(quats: &[RawQuat], fs: f64, cutoff: f64) -> Vec<RawQuat> {
     out
 }
 
-/// The stabilization filter: keeps the camera's slow motion (<0.2 Hz) and its turbulence (1-5 Hz),
-/// removes the airframe wobble (0.2-1 Hz) and the vibration (>5 Hz). A sum of low-passes, zero-phase
-/// like each of them.
-fn bandstop_quats(quats: &[RawQuat], fs: f64) -> Vec<RawQuat> {
-    let n = quats.len();
-    let low = lowpass_quats(quats, fs, LP_CUTOFF_HZ);
-    let mid = lowpass_quats(quats, fs, MID_CUTOFF_HZ);
-    let high = lowpass_quats(quats, fs, HIGH_CUTOFF_HZ);
-    let mut out = vec![[0.0; 4]; n];
-    for i in 0..n {
-        for c in 0..4 {
-            out[i][c] = low[i][c] + high[i][c] - mid[i][c];
-        }
-        out[i] = normalize(out[i]);
-    }
-    out
-}
-
 /// The same orientations filtered at `cutoff`, for the rolling shutter correction: it needs the
 /// camera's intra-frame motion, which the stabilization's lower cutoff removes (the jelly fix).
 pub fn filter_map(quaternions: &BTreeMap<i64, Quat64>, cutoff: f64) -> BTreeMap<i64, Quat64> {
@@ -357,9 +342,91 @@ pub fn filter_map(quaternions: &BTreeMap<i64, Quat64>, cutoff: f64) -> BTreeMap<
     }).collect()
 }
 
+/// The angle the cutoff would remove from the attitude, over the samples the filter's edges
+/// don't reach. This is the recording's own evidence of where real motion ends and vibration
+/// begins.
+fn removed_angle_rms(quats: &[RawQuat], fs: f64, cutoff: f64) -> f64 {
+    let filtered = lowpass_quats(quats, fs, cutoff);
+    let n = quats.len();
+    let pad = LP_PAD_SAMPLES.min(n / 4);
+    let mut sum = 0.0;
+    for i in pad..n - pad {
+        let d = dot(&quats[i], &filtered[i]).abs().clamp(-1.0, 1.0);
+        let a = 2.0 * d.acos();
+        sum += a * a;
+    }
+    (sum / (n - 2 * pad) as f64).sqrt() * DEG_PER_RAD
+}
+
+/// The lowest cutoff above which the attitude carries only sub-degree motion: the vibration.
+/// Everything below it (pans, turbulence, the airframe's wobble) is left for the stabilizer.
+fn adaptive_cutoff(quats: &[RawQuat], fs: f64) -> f64 {
+    let mut cutoff = MIN_CUTOFF_HZ;
+    while cutoff <= MAX_CUTOFF_HZ {
+        let removed = removed_angle_rms(quats, fs, cutoff);
+        log::debug!("Vibration filter: {cutoff:.1} Hz would remove {removed:.3} deg");
+        if removed <= VIBRATION_ANGLE_LIMIT {
+            return cutoff;
+        }
+        cutoff += 1.0;
+    }
+    MAX_CUTOFF_HZ
+}
+
+/// The per-device profiles: a cutoff learned from a recording of that camera/drone, so later
+/// recordings from it use the same vibration edge.
+fn profiles() -> &'static Mutex<BTreeMap<String, f64>> {
+    static PROFILES: OnceLock<Mutex<BTreeMap<String, f64>>> = OnceLock::new();
+    PROFILES.get_or_init(|| Mutex::new(load_profiles()))
+}
+
+fn profiles_path() -> std::path::PathBuf {
+    crate::settings::data_dir().join("vibration_profiles.json")
+}
+
+fn load_profiles() -> BTreeMap<String, f64> {
+    std::fs::read(profiles_path())
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save_profiles(profiles: &BTreeMap<String, f64>) {
+    if let Ok(json) = serde_json::to_vec_pretty(profiles) {
+        let path = profiles_path();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(path, json);
+    }
+}
+
+fn cutoff_for_source(quats: &[RawQuat], fs: f64, source: &str) -> f64 {
+    if source.is_empty() {
+        return adaptive_cutoff(quats, fs);
+    }
+    let profiles = profiles();
+    let mut profiles = profiles.lock();
+    if let Some(&cutoff) = profiles.get(source) {
+        log::info!("Vibration filter: using {cutoff:.1} Hz cutoff learned for {source}");
+        return cutoff;
+    }
+    let cutoff = adaptive_cutoff(quats, fs);
+    profiles.insert(source.to_owned(), cutoff);
+    save_profiles(&profiles);
+    log::info!("Vibration filter: learned {cutoff:.1} Hz cutoff for {source}");
+    cutoff
+}
+
 /// Clean the vibration/ringing in a DJI quaternion series, in place. Returns stats when the
 /// cleanup meaningfully reduced the high-frequency residual; otherwise the series is left as is.
 pub fn clean_quaternions(quaternions: &mut BTreeMap<i64, Quat64>) -> Option<CleanupStats> {
+    clean_quaternions_for(quaternions, "")
+}
+
+/// Clean the vibration/ringing for a camera/drone identified by `source`. The vibration edge is
+/// learned from the series and cached per source, so each device gets its own cutoff.
+pub fn clean_quaternions_for(quaternions: &mut BTreeMap<i64, Quat64>, source: &str) -> Option<CleanupStats> {
     if quaternions.len() < 8 {
         return None;
     }
@@ -393,7 +460,9 @@ pub fn clean_quaternions(quaternions: &mut BTreeMap<i64, Quat64>) -> Option<Clea
     };
     stats.residual_before = measure(&qs);
 
-    let cleaned = bandstop_quats(&qs, fs);
+    let cutoff = cutoff_for_source(&qs, fs, source);
+    stats.cutoff_hz = cutoff;
+    let cleaned = lowpass_quats(&qs, fs, cutoff);
     stats.residual_after = measure(&cleaned);
 
     for (i, ts) in times.iter().enumerate() {
@@ -555,6 +624,15 @@ mod tests {
             max_angle < 0.2,
             "clean region should be untouched, changed {max_angle} deg at {max_i}"
         );
+    }
+
+    #[test]
+    fn cutoff_is_tuned_to_the_recording() {
+        // 0.08 Hz real motion and a small 30 Hz vibration: the edge is just above the motion,
+        // not a fixed cutoff for every camera
+        let (_, qs) = synth(8000, 500, 30.0, 100.0, 30.0);
+        let cutoff = adaptive_cutoff(&qs, 2000.0);
+        assert!((2.0..=3.0).contains(&cutoff), "cutoff {cutoff} Hz");
     }
 
     #[test]

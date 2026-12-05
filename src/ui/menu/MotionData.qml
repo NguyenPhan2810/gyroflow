@@ -326,7 +326,7 @@ MenuItem {
         text: qsTr("Vibration filter");
         checked: true;
         visible: root.vibrationProne;
-        tooltip: qsTr("Remove motor/prop vibration and airframe motion from the attitude data of DJI O4 air units (O4 Lite/Pro). Other DJI cameras keep their attitude as recorded.");
+        tooltip: qsTr("Remove motor/prop vibration from the attitude data of DJI O4 air units (O4 Lite/Pro). The filter learns the vibration edge per camera/drone from the recording, so the camera's real motion is kept for stabilization. Other DJI cameras keep their attitude as recorded.");
         onCheckedChanged: {
             controller.set_vibration_filter(checked);
             Qt.callLater(controller.recompute_gyro);

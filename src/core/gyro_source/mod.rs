@@ -1119,13 +1119,14 @@ impl GyroSource {
 
         if has_quats {
             let mut quats = self.file_metadata.read().quaternions.clone();
-            let prone = vibration_prone(self.file_metadata.read().detected_source.as_deref().unwrap_or(""));
+            let source = self.file_metadata.read().detected_source.clone().unwrap_or_default();
+            let prone = vibration_prone(&source);
             let rs_quats = if prone { quaternion_cleanup::filter_map(&quats, 5.0) } else { Default::default() };
             // DJI air units can carry motor/prop vibration and airframe motion in their fused attitude
             // (see `quaternion_cleanup`), gated by the motion data panel's Vibration filter. Quaternion
             // files take this path (not `integrate`), so the cleanup has to run here too.
             if vibration_filter_enabled() && prone {
-                if let Some(stats) = quaternion_cleanup::clean_quaternions(&mut quats) {
+                if let Some(stats) = quaternion_cleanup::clean_quaternions_for(&mut quats, &source) {
                     log::info!("DJI gyro cleanup: {stats}");
                 }
             }
@@ -1148,12 +1149,13 @@ impl GyroSource {
         // (see `quaternion_cleanup`). Cleaning happens here rather than when the file's metadata is
         // parsed, so the motion data panel's Vibration filter can skip it and recompute.
         let mut quats_source = file_metadata.quaternions.clone();
-        let rs_source = if vibration_prone(file_metadata.detected_source.as_deref().unwrap_or("")) {
+        let source = file_metadata.detected_source.clone().unwrap_or_default();
+        let rs_source = if vibration_prone(&source) {
             quaternion_cleanup::filter_map(&quats_source, 5.0)
         } else { Default::default() };
         self.rs_quaternions = Arc::new(rs_source);
-        if vibration_filter_enabled() && vibration_prone(file_metadata.detected_source.as_deref().unwrap_or("")) {
-            if let Some(stats) = quaternion_cleanup::clean_quaternions(&mut quats_source) {
+        if vibration_filter_enabled() && vibration_prone(&source) {
+            if let Some(stats) = quaternion_cleanup::clean_quaternions_for(&mut quats_source, &source) {
                 log::info!("DJI gyro cleanup: {stats}");
             }
         }
