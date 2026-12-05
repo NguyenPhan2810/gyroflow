@@ -403,6 +403,12 @@ fn save_profiles(profiles: &BTreeMap<String, f64>) {
 }
 
 fn cutoff_for_source(quats: &[RawQuat], fs: f64, source: &str) -> f64 {
+    let override_hz = super::vibration_cutoff_hz();
+    if override_hz > 0.0 {
+        let cutoff = override_hz.clamp(1.0, MAX_CUTOFF_HZ);
+        log::info!("Vibration filter: using {cutoff:.1} Hz override");
+        return cutoff;
+    }
     if source.is_empty() {
         return adaptive_cutoff(quats, fs);
     }

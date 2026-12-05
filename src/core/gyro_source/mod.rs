@@ -87,6 +87,14 @@ pub fn set_vibration_filter_enabled(v: bool) {
 pub fn vibration_filter_enabled() -> bool {
     VIBRATION_FILTER.load(std::sync::atomic::Ordering::Relaxed)
 }
+/// The vibration cutoff override; 0 uses the learned per-device cutoff.
+static VIBRATION_CUTOFF: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub fn set_vibration_cutoff_hz(hz: f64) {
+    VIBRATION_CUTOFF.store(hz.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+pub fn vibration_cutoff_hz() -> f64 {
+    f64::from_bits(VIBRATION_CUTOFF.load(std::sync::atomic::Ordering::Relaxed))
+}
 
 /// Cameras whose fused attitude carries the motor/prop vibration the cleanup addresses: the DJI
 /// O4 air units (O4 Lite/Pro). Other DJI cameras keep their attitude exactly as recorded.

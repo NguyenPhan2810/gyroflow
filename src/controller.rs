@@ -111,6 +111,7 @@ pub struct Controller {
     set_imu_lpf: qt_method!(fn(&self, lpf: f64)),
     set_imu_median_filter: qt_method!(fn(&self, size: i32)),
     set_vibration_filter: qt_method!(fn(&self, v: bool)),
+    set_vibration_cutoff: qt_method!(fn(&self, hz: f64)),
     set_jelly_fix: qt_method!(fn(&self, v: bool)),
     set_imu_rotation: qt_method!(fn(&self, pitch_deg: f64, roll_deg: f64, yaw_deg: f64)),
     set_acc_rotation: qt_method!(fn(&self, pitch_deg: f64, roll_deg: f64, yaw_deg: f64)),
@@ -1718,6 +1719,7 @@ impl Controller {
     wrap_simple_method!(set_imu_lpf, v: f64; recompute; chart_data_changed);
     wrap_simple_method!(set_imu_median_filter, size: i32; recompute; chart_data_changed);
     wrap_simple_method!(set_vibration_filter, v: bool; recompute; chart_data_changed);
+    wrap_simple_method!(set_vibration_cutoff, hz: f64; recompute; chart_data_changed);
     wrap_simple_method!(set_jelly_fix, v: bool; recompute; chart_data_changed);
     wrap_simple_method!(set_imu_rotation, pitch_deg: f64, roll_deg: f64, yaw_deg: f64; recompute; chart_data_changed);
     wrap_simple_method!(set_acc_rotation, pitch_deg: f64, roll_deg: f64, yaw_deg: f64; recompute; chart_data_changed);

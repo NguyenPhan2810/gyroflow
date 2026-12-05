@@ -332,6 +332,29 @@ MenuItem {
             Qt.callLater(controller.recompute_gyro);
         }
     }
+    Label {
+        text: qsTr("Vibration cutoff");
+        width: parent.width;
+        visible: root.vibrationProne;
+        tooltip: qsTr("Auto (0) uses the cutoff learned for this camera/drone. Lower removes more vibration but also more real motion; higher keeps more motion but lets more vibration through.");
+        SliderWithField {
+            id: vibcutoff;
+            width: parent.width;
+            from: 0; to: 10; defaultValue: 0; value: 0;
+            unit: " Hz"; precision: 1;
+            enabled: vibfiltercb.checked;
+            slider.stepSize: 0.1;
+            onValueChanged: vibcutoffTimer.restart();
+            Timer {
+                id: vibcutoffTimer;
+                interval: 150;
+                onTriggered: {
+                    controller.set_vibration_cutoff(vibcutoff.value);
+                    Qt.callLater(controller.recompute_gyro);
+                }
+            }
+        }
+    }
     CheckBoxWithContent {
         id: jellyfixcb;
         text: qsTr("Jelly fix");

@@ -1402,6 +1402,10 @@ impl StabilizationManager {
     pub fn set_vibration_filter(&self, v: bool) {
         crate::gyro_source::set_vibration_filter_enabled(v);
     }
+    /// The vibration filter's cutoff override; 0 uses the learned per-device cutoff
+    pub fn set_vibration_cutoff(&self, hz: f64) {
+        crate::gyro_source::set_vibration_cutoff_hz(hz);
+    }
     /// The rolling shutter correction's own stream (the jelly fix)
     pub fn set_jelly_fix(&self, v: bool) {
         crate::gyro_source::set_jelly_fix_enabled(v);
