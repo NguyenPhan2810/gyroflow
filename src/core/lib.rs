@@ -1400,7 +1400,7 @@ impl StabilizationManager {
     }
     /// Enables or disables the DJI quaternion vibration cleanup (`quaternion_cleanup`)
     pub fn set_vibration_filter(&self, v: bool) {
-        self.gyro.write().no_vibration_filter = !v;
+        crate::gyro_source::set_vibration_filter_enabled(v);
     }
     pub fn set_imu_median_filter(&self, size: i32) {
         self.gyro.write().imu_transforms.imu_mf = size;

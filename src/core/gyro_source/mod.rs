@@ -64,6 +64,18 @@ pub struct FileLoadOptions {
     pub video_frame_times: Option<Arc<crate::frame_times::FrameTimes>>,
 }
 
+/// The motion data panel's Vibration filter choice, kept for the whole app session: a new file
+/// makes a new `GyroSource`, and a per-source flag would reset to the default and clean a file
+/// the panel shows as unfiltered.
+static VIBRATION_FILTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_vibration_filter_enabled(v: bool) {
+    VIBRATION_FILTER.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+pub fn vibration_filter_enabled() -> bool {
+    VIBRATION_FILTER.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct GyroSource {
     pub file_load_options: FileLoadOptions,
@@ -85,9 +97,6 @@ pub struct GyroSource {
 
     pub use_gravity_vectors: bool,
     pub horizon_lock_integration_method: i32,
-    /// Turned off by the motion data panel's Vibration filter (`set_vibration_filter`): the DJI
-    /// quaternion cleanup is skipped and the attitude is integrated as the file states it
-    pub no_vibration_filter: bool,
 
     pub max_angles: (f64, f64, f64), // (pitch, yaw, roll) in deg
 
@@ -330,7 +339,6 @@ impl GyroSource {
             smoothed_quaternions: Default::default(),
             use_gravity_vectors: self.use_gravity_vectors,
             horizon_lock_integration_method: self.horizon_lock_integration_method,
-            no_vibration_filter: self.no_vibration_filter,
             max_angles: self.max_angles,
             smoothing_status: self.smoothing_status.clone(),
             prevent_recompute: self.prevent_recompute,
@@ -1092,7 +1100,7 @@ impl GyroSource {
             // DJI air units can carry motor/prop vibration and airframe motion in their fused attitude
             // (see `quaternion_cleanup`), gated by the motion data panel's Vibration filter. Quaternion
             // files take this path (not `integrate`), so the cleanup has to run here too.
-            if !self.no_vibration_filter && self.file_metadata.read().detected_source.as_deref().unwrap_or("").starts_with("DJI") {
+            if vibration_filter_enabled() && self.file_metadata.read().detected_source.as_deref().unwrap_or("").starts_with("DJI") {
                 if let Some(stats) = quaternion_cleanup::clean_quaternions(&mut quats) {
                     log::info!("DJI gyro cleanup: {stats}");
                 }
@@ -1115,7 +1123,7 @@ impl GyroSource {
         // (see `quaternion_cleanup`). Cleaning happens here rather than when the file's metadata is
         // parsed, so the motion data panel's Vibration filter can skip it and recompute.
         let mut quats_source = file_metadata.quaternions.clone();
-        if !self.no_vibration_filter && file_metadata.detected_source.as_deref().unwrap_or("").starts_with("DJI") {
+        if vibration_filter_enabled() && file_metadata.detected_source.as_deref().unwrap_or("").starts_with("DJI") {
             if let Some(stats) = quaternion_cleanup::clean_quaternions(&mut quats_source) {
                 log::info!("DJI gyro cleanup: {stats}");
             }
