@@ -76,6 +76,12 @@ pub fn vibration_filter_enabled() -> bool {
     VIBRATION_FILTER.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Cameras whose fused attitude carries the motor/prop vibration the cleanup addresses: the DJI
+/// O4 air units (O4 Lite/Pro). Other DJI cameras keep their attitude exactly as recorded.
+fn vibration_prone(source: &str) -> bool {
+    source.starts_with("DJI O4")
+}
+
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct GyroSource {
     pub file_load_options: FileLoadOptions,
@@ -1100,7 +1106,7 @@ impl GyroSource {
             // DJI air units can carry motor/prop vibration and airframe motion in their fused attitude
             // (see `quaternion_cleanup`), gated by the motion data panel's Vibration filter. Quaternion
             // files take this path (not `integrate`), so the cleanup has to run here too.
-            if vibration_filter_enabled() && self.file_metadata.read().detected_source.as_deref().unwrap_or("").starts_with("DJI") {
+            if vibration_filter_enabled() && vibration_prone(self.file_metadata.read().detected_source.as_deref().unwrap_or("")) {
                 if let Some(stats) = quaternion_cleanup::clean_quaternions(&mut quats) {
                     log::info!("DJI gyro cleanup: {stats}");
                 }
@@ -1123,7 +1129,7 @@ impl GyroSource {
         // (see `quaternion_cleanup`). Cleaning happens here rather than when the file's metadata is
         // parsed, so the motion data panel's Vibration filter can skip it and recompute.
         let mut quats_source = file_metadata.quaternions.clone();
-        if vibration_filter_enabled() && file_metadata.detected_source.as_deref().unwrap_or("").starts_with("DJI") {
+        if vibration_filter_enabled() && vibration_prone(file_metadata.detected_source.as_deref().unwrap_or("")) {
             if let Some(stats) = quaternion_cleanup::clean_quaternions(&mut quats_source) {
                 log::info!("DJI gyro cleanup: {stats}");
             }

@@ -23,6 +23,7 @@ MenuItem {
     property bool allMetadata: allMetadataCb.visible && allMetadataCb.checked;
     property string filename: "";
     property string detectedFormat: "";
+    property bool vibrationProne: false;
     property url lastSelectedFile: "";
 
     FileDialog {
@@ -118,6 +119,7 @@ MenuItem {
             }
             root.filename = filename || "";
             root.detectedFormat = camera || "";
+            root.vibrationProne = (camera || "").startsWith("DJI O4");
             info.updateEntry("File name", filename || "---");
             info.updateEntry("Detected format", camera || "---");
             orientation.text = additional_data.imu_orientation;
@@ -323,7 +325,8 @@ MenuItem {
         id: vibfiltercb;
         text: qsTr("Vibration filter");
         checked: true;
-        tooltip: qsTr("Remove motor/prop vibration and airframe motion from DJI attitude data (O4 Lite/Pro). Applies only to files that carry DJI quaternions.");
+        visible: root.vibrationProne;
+        tooltip: qsTr("Remove motor/prop vibration and airframe motion from the attitude data of DJI O4 air units (O4 Lite/Pro). Other DJI cameras keep their attitude as recorded.");
         onCheckedChanged: {
             controller.set_vibration_filter(checked);
             Qt.callLater(controller.recompute_gyro);
