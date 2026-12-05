@@ -240,10 +240,16 @@ fn main() {
             println!("cargo:rustc-link-arg=/EXPORT:AmdPowerXpressRequestHighPerformance");
             println!("cargo:rustc-link-search={}", std::env::var("OPENCV_LINK_PATHS").unwrap());
             if let Ok(ffmpeg_dir) = std::env::var("FFMPEG_DIR") && !ffmpeg_dir.is_empty() {
-                println!("cargo:rustc-link-search={ffmpeg_dir}\\lib\\{}", std::env::var("FFMPEG_ARCH").unwrap_or("x64".into()));
-                println!("cargo:rustc-link-search={ffmpeg_dir}\\lib");
+                let sep = std::path::MAIN_SEPARATOR;
+                println!("cargo:rustc-link-search={ffmpeg_dir}{sep}lib{sep}{}", std::env::var("FFMPEG_ARCH").unwrap_or("x64".into()));
+                println!("cargo:rustc-link-search={ffmpeg_dir}{sep}lib");
             }
             let mut res = winres::WindowsResource::new();
+            if let Ok(rc) = std::env::var("RC") {
+                if let Some(dir) = std::path::Path::new(&rc).parent().and_then(|d| d.to_str()) {
+                    res.set_toolkit_path(dir);
+                }
+            }
             res.set_icon("resources/app_icon.ico");
             res.set("FileVersion", env!("CARGO_PKG_VERSION"));
             res.set("ProductVersion", env!("CARGO_PKG_VERSION"));
