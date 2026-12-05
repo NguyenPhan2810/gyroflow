@@ -22,9 +22,10 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 /// The adaptive cutoff's range: the vibration edge is learned per device from the recording, not
-/// fixed for every camera. Below the floor is the camera's real motion; above the ceiling is
-/// vibration.
-const MIN_CUTOFF_HZ: f64 = 2.0;
+/// fixed for every camera. The floor is the top of the camera's real motion band (pans, wind and
+/// propwash turbulence, the airframe's wobble); a lower cutoff would remove motion the stabilizer
+/// needs, and the stabilization would stop working. Above the ceiling is vibration.
+const MIN_CUTOFF_HZ: f64 = 5.0;
 const MAX_CUTOFF_HZ: f64 = 10.0;
 /// A cutoff is above the vibration edge when what it removes is this small: only vibration and
 /// ringing are left above it, while the camera's real motion (pans, turbulence, wobble) stays.
@@ -407,7 +408,14 @@ fn cutoff_for_source(quats: &[RawQuat], fs: f64, source: &str) -> f64 {
     }
     let profiles = profiles();
     let mut profiles = profiles.lock();
-    if let Some(&cutoff) = profiles.get(source) {
+    if let Some(&stored) = profiles.get(source) {
+        // Profiles learned before the floor was raised (the first tuner went as low as 2 Hz) must
+        // not remove the real motion band.
+        let cutoff = stored.max(MIN_CUTOFF_HZ);
+        if cutoff > stored {
+            profiles.insert(source.to_owned(), cutoff);
+            save_profiles(&profiles);
+        }
         log::info!("Vibration filter: using {cutoff:.1} Hz cutoff learned for {source}");
         return cutoff;
     }
@@ -632,7 +640,7 @@ mod tests {
         // not a fixed cutoff for every camera
         let (_, qs) = synth(8000, 500, 30.0, 100.0, 30.0);
         let cutoff = adaptive_cutoff(&qs, 2000.0);
-        assert!((2.0..=3.0).contains(&cutoff), "cutoff {cutoff} Hz");
+        assert!((5.0..=6.0).contains(&cutoff), "cutoff {cutoff} Hz");
     }
 
     #[test]
