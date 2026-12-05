@@ -333,6 +333,17 @@ MenuItem {
         }
     }
     CheckBoxWithContent {
+        id: jellyfixcb;
+        text: qsTr("Jelly fix");
+        checked: true;
+        visible: root.vibrationProne;
+        tooltip: qsTr("Use the camera's intra-frame motion (5 Hz) for rolling shutter correction instead of the heavily filtered stabilization stream. Turn off if the de-jello warp looks wrong.");
+        onCheckedChanged: {
+            controller.set_jelly_fix(checked);
+            Qt.callLater(controller.recompute_gyro);
+        }
+    }
+    CheckBoxWithContent {
         id: opticalcb;
         text: qsTr("Optical correction");
         tooltip: qsTr("Measure the camera rotation from the video and correct the motion data where they disagree, e.g. gyro errors caused by vibration. Only the trim range is analyzed.");

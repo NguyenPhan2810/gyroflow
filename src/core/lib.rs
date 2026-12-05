@@ -1402,6 +1402,10 @@ impl StabilizationManager {
     pub fn set_vibration_filter(&self, v: bool) {
         crate::gyro_source::set_vibration_filter_enabled(v);
     }
+    /// The rolling shutter correction's own stream (the jelly fix)
+    pub fn set_jelly_fix(&self, v: bool) {
+        crate::gyro_source::set_jelly_fix_enabled(v);
+    }
     pub fn set_imu_median_filter(&self, size: i32) {
         self.gyro.write().imu_transforms.imu_mf = size;
     }

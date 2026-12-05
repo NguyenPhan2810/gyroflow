@@ -379,7 +379,7 @@ impl FrameTransform {
 
         // The motion data of the frame's segment, for every row of it (`GyroSource::lookup_for_frame`)
         let lookup = gyro.lookup_for_frame(frame);
-        let quat1 = gyro.org_quat_at(timestamp_ms, &lookup).inverse();
+        let quat1 = if crate::gyro_source::jelly_fix_enabled() { gyro.rs_quat_at(timestamp_ms, &lookup) } else { gyro.org_quat_at(timestamp_ms, &lookup) }.inverse();
         let smoothed_quat1 = gyro.smoothed_quat_at(timestamp_ms, &lookup);
 
         // Only compute 1 matrix if not using rolling shutter correction
@@ -403,7 +403,7 @@ impl FrameTransform {
             };
             let quat = smoothed_quat1
                      * quat1
-                     * gyro.org_quat_at(quat_time, &lookup);
+                     * (if crate::gyro_source::jelly_fix_enabled() { gyro.rs_quat_at(quat_time, &lookup) } else { gyro.org_quat_at(quat_time, &lookup) });
 
             let (mut sx, mut sy, mut ra, mut ox, mut oy) = if let Some(is) = file_metadata.camera_stab_at(frame) {
                 let y_sensor = sensor_row(y, is.crop_area.1 as f64, is.crop_area.3 as f64);
@@ -529,7 +529,7 @@ impl FrameTransform {
 
         // The motion data of the frame's segment, for every row of it (`GyroSource::lookup_for_frame`)
         let lookup = gyro.lookup_for_frame(frame);
-        let quat1 = gyro.org_quat_at(timestamp_ms, &lookup).inverse();
+        let quat1 = if crate::gyro_source::jelly_fix_enabled() { gyro.rs_quat_at(timestamp_ms, &lookup) } else { gyro.org_quat_at(timestamp_ms, &lookup) }.inverse();
         let smoothed_quat1 = gyro.smoothed_quat_at(timestamp_ms, &lookup);
 
         // Only compute 1 matrix if not using rolling shutter correction; it stands for the whole frame, so the
@@ -551,7 +551,7 @@ impl FrameTransform {
             };
             let quat = smoothed_quat1
                      * quat1
-                     * gyro.org_quat_at(quat_time, &lookup);
+                     * (if crate::gyro_source::jelly_fix_enabled() { gyro.rs_quat_at(quat_time, &lookup) } else { gyro.org_quat_at(quat_time, &lookup) });
 
             let mut r = image_rotation * *quat.to_rotation_matrix().matrix();
             r[(0, 1)] *= -1.0; r[(0, 2)] *= -1.0;

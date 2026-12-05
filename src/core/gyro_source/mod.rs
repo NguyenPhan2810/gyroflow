@@ -64,6 +64,18 @@ pub struct FileLoadOptions {
     pub video_frame_times: Option<Arc<crate::frame_times::FrameTimes>>,
 }
 
+/// The motion data panel's Jelly fix choice, kept for the whole app session like the Vibration
+/// filter: when on, the rolling shutter correction uses the 5 Hz orientations (`rs_quaternions`)
+/// instead of the heavily filtered stabilization stream.
+static JELLY_FIX: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_jelly_fix_enabled(v: bool) {
+    JELLY_FIX.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+pub fn jelly_fix_enabled() -> bool {
+    JELLY_FIX.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The motion data panel's Vibration filter choice, kept for the whole app session: a new file
 /// makes a new `GyroSource`, and a per-source flag would reset to the default and clean a file
 /// the panel shows as unfiltered.
@@ -100,6 +112,9 @@ pub struct GyroSource {
 
     pub quaternions: Arc<TimeQuat>,
     pub smoothed_quaternions: Arc<TimeQuat>,
+    /// The orientations for the rolling shutter correction, filtered at 5 Hz: it needs the camera's
+    /// intra-frame motion, which the stabilization's lower cutoff removes (the jelly fix)
+    pub rs_quaternions: Arc<TimeQuat>,
 
     pub use_gravity_vectors: bool,
     pub horizon_lock_integration_method: i32,
@@ -343,6 +358,7 @@ impl GyroSource {
             integration_method: self.integration_method,
             quaternions: if orientations { self.quaternions.clone() } else { Default::default() },
             smoothed_quaternions: Default::default(),
+            rs_quaternions: self.rs_quaternions.clone(),
             use_gravity_vectors: self.use_gravity_vectors,
             horizon_lock_integration_method: self.horizon_lock_integration_method,
             max_angles: self.max_angles,
@@ -1103,15 +1119,18 @@ impl GyroSource {
 
         if has_quats {
             let mut quats = self.file_metadata.read().quaternions.clone();
+            let prone = vibration_prone(self.file_metadata.read().detected_source.as_deref().unwrap_or(""));
+            let rs_quats = if prone { quaternion_cleanup::filter_map(&quats, 5.0) } else { Default::default() };
             // DJI air units can carry motor/prop vibration and airframe motion in their fused attitude
             // (see `quaternion_cleanup`), gated by the motion data panel's Vibration filter. Quaternion
             // files take this path (not `integrate`), so the cleanup has to run here too.
-            if vibration_filter_enabled() && vibration_prone(self.file_metadata.read().detected_source.as_deref().unwrap_or("")) {
+            if vibration_filter_enabled() && prone {
                 if let Some(stats) = quaternion_cleanup::clean_quaternions(&mut quats) {
                     log::info!("DJI gyro cleanup: {stats}");
                 }
             }
             self.quaternions = Arc::new(quats);
+            self.rs_quaternions = Arc::new(rs_quats);
             self.integration_method = 0;
         }
 
@@ -1129,6 +1148,10 @@ impl GyroSource {
         // (see `quaternion_cleanup`). Cleaning happens here rather than when the file's metadata is
         // parsed, so the motion data panel's Vibration filter can skip it and recompute.
         let mut quats_source = file_metadata.quaternions.clone();
+        let rs_source = if vibration_prone(file_metadata.detected_source.as_deref().unwrap_or("")) {
+            quaternion_cleanup::filter_map(&quats_source, 5.0)
+        } else { Default::default() };
+        self.rs_quaternions = Arc::new(rs_source);
         if vibration_filter_enabled() && vibration_prone(file_metadata.detected_source.as_deref().unwrap_or("")) {
             if let Some(stats) = quaternion_cleanup::clean_quaternions(&mut quats_source) {
                 log::info!("DJI gyro cleanup: {stats}");
@@ -1688,6 +1711,12 @@ impl GyroSource {
     /// `org_quat_at_timestamp` of a frame's time: of the motion data of the frame's segment (`lookup_for_frame`), at any
     /// time the frame's rows are read at
     pub fn      org_quat_at(&self, timestamp_ms: f64, lookup: &MotionLookup) -> Quat64 { self.quat_at_timestamp(&self.quaternions,          timestamp_ms, lookup) }
+    /// The orientation the rolling shutter correction reads (`jelly_fix_enabled`): the 5 Hz stream,
+    /// or the stabilization stream without one (a file that isn't a DJI O4)
+    pub fn       rs_quat_at(&self, timestamp_ms: f64, lookup: &MotionLookup) -> Quat64 {
+        if self.rs_quaternions.is_empty() { self.org_quat_at(timestamp_ms, lookup) }
+        else { self.quat_at_timestamp(&self.rs_quaternions, timestamp_ms, lookup) }
+    }
     pub fn smoothed_quat_at(&self, timestamp_ms: f64, lookup: &MotionLookup) -> Quat64 { self.quat_at_timestamp(&self.smoothed_quaternions, timestamp_ms, lookup) }
     /// The orientation at the video's time `timestamp_ms` read out in the video's frame `frame` (a row of it: the frame's
     /// time, its per-frame offset and the row's place in the readout), of the motion data of the frame's own part of a

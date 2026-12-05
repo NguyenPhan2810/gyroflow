@@ -269,7 +269,7 @@ fn filtfilt(sig: &[f64], b: &[f64; 3], a: &[f64; 3]) -> Vec<f64> {
 /// Zero-phase low-pass of a quaternion series (components filtered on a continuous hemisphere).
 /// Both ends are padded by continuing the edge rotation rate, so the filter settles with the
 /// series' own motion instead of a linear approximation of the quaternion components.
-fn lowpass_quats(quats: &[RawQuat], fs: f64) -> Vec<RawQuat> {
+fn lowpass_quats(quats: &[RawQuat], fs: f64, cutoff: f64) -> Vec<RawQuat> {
     let n = quats.len();
     let mut qa = quats.to_vec();
     for i in 1..n {
@@ -300,7 +300,7 @@ fn lowpass_quats(quats: &[RawQuat], fs: f64) -> Vec<RawQuat> {
         padded.push(mul(&qa[n - 1], &exp_rot(&v)));
     }
 
-    let (b, a) = biquad_lowpass(LP_CUTOFF_HZ, fs);
+    let (b, a) = biquad_lowpass(cutoff, fs);
     let mut out = vec![[0.0; 4]; n];
     for c in 0..4 {
         let col: Vec<f64> = padded.iter().map(|q| q[c]).collect();
@@ -313,6 +313,26 @@ fn lowpass_quats(quats: &[RawQuat], fs: f64) -> Vec<RawQuat> {
         out[i] = normalize(out[i]);
     }
     out
+}
+
+/// The same orientations filtered at `cutoff`, for the rolling shutter correction: it needs the
+/// camera's intra-frame motion, which the stabilization's lower cutoff removes (the jelly fix).
+pub fn filter_map(quaternions: &BTreeMap<i64, Quat64>, cutoff: f64) -> BTreeMap<i64, Quat64> {
+    if quaternions.len() < 8 { return quaternions.clone(); }
+    let times: Vec<i64> = quaternions.keys().copied().collect();
+    let qs: Vec<RawQuat> = quaternions.values().map(|q| {
+        let c = q.quaternion().coords;
+        normalize([c[3], c[0], c[1], c[2]])
+    }).collect();
+    let dt_us = median_dt_us(&times);
+    let fs = 1_000_000.0 / dt_us;
+    let mut series = lowpass_quats(&qs, fs, cutoff);
+    for i in 1..series.len() {
+        if dot(&series[i - 1], &series[i]) < 0.0 { series[i] = neg(&series[i]); }
+    }
+    times.iter().zip(series.iter()).map(|(ts, q)| {
+        (*ts, Quat64::from_quaternion(nalgebra::Quaternion::new(q[0], q[1], q[2], q[3])))
+    }).collect()
 }
 
 /// Clean the vibration/ringing in a DJI quaternion series, in place. Returns stats when the
@@ -351,7 +371,7 @@ pub fn clean_quaternions(quaternions: &mut BTreeMap<i64, Quat64>) -> Option<Clea
     };
     stats.residual_before = measure(&qs);
 
-    let cleaned = lowpass_quats(&qs, fs);
+    let cleaned = lowpass_quats(&qs, fs, LP_CUTOFF_HZ);
     stats.residual_after = measure(&cleaned);
 
     for (i, ts) in times.iter().enumerate() {
