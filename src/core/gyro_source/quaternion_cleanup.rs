@@ -9,7 +9,7 @@
 //!
 //! The footage is the ground truth: in the affected stretches the raw video's own high-
 //! frequency rotation is a fraction of what the gyro reports, so the noise is removed by a
-//! zero-phase low-pass (4th-order Butterworth at 0.2 Hz, applied forward-backward) on the
+//! zero-phase band-stop (0.2-1 Hz removed, 1-5 Hz kept, above 5 Hz removed) on the
 //! quaternion series. Real attitude motion, which is far below this band, passes untouched;
 //! the vibration, the ringing and the wobble above it are cancelled.
 //!
@@ -23,6 +23,10 @@ use std::collections::BTreeMap;
 /// camera's real motion is below this band; the vibration, the ringing and the aircraft's
 /// hover motion (which the gimbal cancels and the footage does not feel) are above it.
 const LP_CUTOFF_HZ: f64 = 0.2;
+/// The band-stop's upper edge: the camera's turbulence lives above this, the airframe's wobble below
+const MID_CUTOFF_HZ: f64 = 1.0;
+/// The vibration's lower edge: the motor/prop vibration is above this
+const HIGH_CUTOFF_HZ: f64 = 5.0;
 /// Padding samples for the zero-phase filter's edges (linear extrapolation).
 const LP_PAD_SAMPLES: usize = 16000;
 /// The cleanup only rewrites the series when the residual drops meaningfully.
@@ -315,6 +319,24 @@ fn lowpass_quats(quats: &[RawQuat], fs: f64, cutoff: f64) -> Vec<RawQuat> {
     out
 }
 
+/// The stabilization filter: keeps the camera's slow motion (<0.2 Hz) and its turbulence (1-5 Hz),
+/// removes the airframe wobble (0.2-1 Hz) and the vibration (>5 Hz). A sum of low-passes, zero-phase
+/// like each of them.
+fn bandstop_quats(quats: &[RawQuat], fs: f64) -> Vec<RawQuat> {
+    let n = quats.len();
+    let low = lowpass_quats(quats, fs, LP_CUTOFF_HZ);
+    let mid = lowpass_quats(quats, fs, MID_CUTOFF_HZ);
+    let high = lowpass_quats(quats, fs, HIGH_CUTOFF_HZ);
+    let mut out = vec![[0.0; 4]; n];
+    for i in 0..n {
+        for c in 0..4 {
+            out[i][c] = low[i][c] + high[i][c] - mid[i][c];
+        }
+        out[i] = normalize(out[i]);
+    }
+    out
+}
+
 /// The same orientations filtered at `cutoff`, for the rolling shutter correction: it needs the
 /// camera's intra-frame motion, which the stabilization's lower cutoff removes (the jelly fix).
 pub fn filter_map(quaternions: &BTreeMap<i64, Quat64>, cutoff: f64) -> BTreeMap<i64, Quat64> {
@@ -371,7 +393,7 @@ pub fn clean_quaternions(quaternions: &mut BTreeMap<i64, Quat64>) -> Option<Clea
     };
     stats.residual_before = measure(&qs);
 
-    let cleaned = lowpass_quats(&qs, fs, LP_CUTOFF_HZ);
+    let cleaned = bandstop_quats(&qs, fs);
     stats.residual_after = measure(&cleaned);
 
     for (i, ts) in times.iter().enumerate() {
