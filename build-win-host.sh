@@ -9,7 +9,7 @@ rc="$PWD/ext-win-bin/rc.exe"
 mkdir -p "$PWD/ext-win-bin"
 [ -e "$rc" ] || ln -s "$(command -v llvm-rc)" "$rc"
 
-export PATH="$PWD/ext-win-bin:$qt/libexec:$PATH"
+export PATH="$HOME/.cargo/bin:$PWD/ext-win-bin:$qt/libexec:$PATH"
 export QMAKE="$PWD/_scripts/qmake-win.sh"
 export QT_INCLUDE_PATH="$PWD/ext-win/qt-msvc2019_64/include"
 export QT_LIBRARY_PATH="$PWD/ext-win/qt-msvc2019_64/lib"
