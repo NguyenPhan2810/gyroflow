@@ -26,6 +26,12 @@ use std::sync::OnceLock;
 /// propwash turbulence, the airframe's wobble); a lower cutoff would remove motion the stabilizer
 /// needs, and the stabilization would stop working. Above the ceiling is vibration.
 const MIN_CUTOFF_HZ: f64 = 5.0;
+/// The camera's real motion ends here; everything below the shelf's lower edge keeps full gain.
+const SHELF_LOW_HZ: f64 = 1.75;
+/// Gain on the 2-5 Hz band. The attitude track carries about 1.4x the camera's actual rotation
+/// there (measured against the footage), so it is scaled down instead of deleted: the real
+/// motion stays, and the stabilizer's phantom correction in that band shrinks.
+const SHELF_GAIN: f64 = 0.7;
 const MAX_CUTOFF_HZ: f64 = 10.0;
 /// A cutoff is above the vibration edge when what it removes is this small: only vibration and
 /// ringing are left above it, while the camera's real motion (pans, turbulence, wobble) stays.
@@ -323,6 +329,22 @@ fn lowpass_quats(quats: &[RawQuat], fs: f64, cutoff: f64) -> Vec<RawQuat> {
     out
 }
 
+/// Attenuate the 2-5 Hz band by `gain` while keeping everything below `low_hz` intact. The
+/// edge low-pass has already removed the vibration above the cutoff; this only scales the
+/// band between the real motion and the edge.
+fn shelf_quats(quats: &[RawQuat], fs: f64, low_hz: f64, gain: f64) -> Vec<RawQuat> {
+    let low = lowpass_quats(quats, fs, low_hz);
+    let mut out = Vec::with_capacity(quats.len());
+    for i in 0..quats.len() {
+        let mut q = [0.0f64; 4];
+        for c in 0..4 {
+            q[c] = gain * quats[i][c] + (1.0 - gain) * low[i][c];
+        }
+        out.push(normalize(q));
+    }
+    out
+}
+
 /// The same orientations filtered at `cutoff`, for the rolling shutter correction: it needs the
 /// camera's intra-frame motion, which the stabilization's lower cutoff removes (the jelly fix).
 pub fn filter_map(quaternions: &BTreeMap<i64, Quat64>, cutoff: f64) -> BTreeMap<i64, Quat64> {
@@ -488,7 +510,9 @@ pub fn clean_quaternions_for(quaternions: &mut BTreeMap<i64, Quat64>, source: &s
 
     // Keep the cleaned series on one hemisphere: downstream math and diagnostics see no
     // gratuitous sign flips. A flip is the same orientation, so this changes nothing physical.
-    let mut series = cleaned;
+    // Scale the 2-5 Hz band instead of deleting it: the attitude overreports it relative to
+    // the footage, but the camera does move there, and a hard cutoff would remove that motion.
+    let mut series = shelf_quats(&cleaned, fs, SHELF_LOW_HZ, SHELF_GAIN);
     for i in 1..series.len() {
         if dot(&series[i - 1], &series[i]) < 0.0 {
             series[i] = neg(&series[i]);
@@ -665,5 +689,24 @@ mod tests {
         for i in 1..out.len() {
             assert!(dot(&out[i - 1], &out[i]) >= 0.0);
         }
+    }
+
+    #[test]
+    fn shelf_scales_the_band_without_deleting_it() {
+        // A 3 Hz real motion must come through at the shelf's gain, not vanish; 1 Hz must stay.
+        let rate_rms = |times: &[i64], qs: &[RawQuat]| -> f64 {
+            let r = angular_rates(times, qs);
+            (r.iter().map(|v| v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sum::<f64>()
+                / r.len() as f64)
+                .sqrt()
+        };
+        let (times, qs) = synth(8000, 500, 0.0, 30.0, 3.0);
+        let shelfed = shelf_quats(&qs, 2000.0, SHELF_LOW_HZ, SHELF_GAIN);
+        let ratio = rate_rms(&times, &shelfed) / rate_rms(&times, &qs);
+        assert!((0.6..=0.85).contains(&ratio), "3 Hz shelf ratio {ratio}");
+        let (times, qs) = synth(8000, 500, 0.0, 30.0, 1.0);
+        let shelfed = shelf_quats(&qs, 2000.0, SHELF_LOW_HZ, SHELF_GAIN);
+        let ratio = rate_rms(&times, &shelfed) / rate_rms(&times, &qs);
+        assert!((0.9..=1.1).contains(&ratio), "1 Hz shelf ratio {ratio}");
     }
 }
