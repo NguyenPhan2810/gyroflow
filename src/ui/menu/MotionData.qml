@@ -748,9 +748,13 @@ MenuItem {
                                    [2,4,3]]
 
                     const quats = controller.quats_at_timestamp(Math.round(currentTimestamp))
-                    const transform = Qt.quaternion( quats[0], quats[1],  quats[2], quats[3]); // wxyz
+                    const org = Qt.quaternion( quats[0], quats[1],  quats[2], quats[3]); // wxyz
+                    const sm = Qt.quaternion( quats[4], quats[5],  quats[6], quats[7]); // wxyz
+                    // DJI O4 attitude is airframe x-forward; the camera model is z-forward.
+                    const conv = root.vibrationProne ? Qt.quaternion(0.5, 0.5, 0.5, 0.5) : Qt.quaternion(1, 0, 0, 0);
+                    const transform = org.times(conv);
                     const maincolor = style === "light" ? "rgba(0,0,0,0.9)" : "rgba(255,255,255,0.9)";
-                    const transform_smooth = transform.times(Qt.quaternion( quats[4], quats[5],  quats[6], quats[7]).inverted());
+                    const transform_smooth = org.times(sm.inverted());
                     const transforms = [transform, transform_smooth]
 
                     // center dots
