@@ -355,6 +355,29 @@ MenuItem {
             }
         }
     }
+    Label {
+        text: qsTr("2-5 Hz strength");
+        width: parent.width;
+        visible: root.vibrationProne;
+        tooltip: qsTr("How much of the 2-5 Hz band to keep. 30% is the calibrated setting; 0% removes the band (only below 1.75 Hz), which is smoother but can feel over-stabilized; 100% keeps it fully and lets more vibration through.");
+        SliderWithField {
+            id: vibstrength;
+            width: parent.width;
+            from: 0; to: 100; defaultValue: 30; value: 30;
+            unit: "%"; precision: 0;
+            enabled: vibfiltercb.checked;
+            slider.stepSize: 1;
+            onValueChanged: vibstrengthTimer.restart();
+            Timer {
+                id: vibstrengthTimer;
+                interval: 150;
+                onTriggered: {
+                    controller.set_vibration_shelf_gain(vibstrength.value / 100.0);
+                    Qt.callLater(controller.recompute_gyro);
+                }
+            }
+        }
+    }
     CheckBoxWithContent {
         id: jellyfixcb;
         text: qsTr("Jelly fix");

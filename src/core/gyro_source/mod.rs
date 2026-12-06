@@ -95,6 +95,15 @@ pub fn set_vibration_cutoff_hz(hz: f64) {
 pub fn vibration_cutoff_hz() -> f64 {
     f64::from_bits(VIBRATION_CUTOFF.load(std::sync::atomic::Ordering::Relaxed))
 }
+/// The 2-5 Hz shelf gain: 0 removes the band (only below the shelf edge), 1 keeps it fully.
+/// The calibrated default is 0.3, from the footage/render measurements.
+static VIBRATION_SHELF_GAIN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0.3f64.to_bits());
+pub fn set_vibration_shelf_gain(g: f64) {
+    VIBRATION_SHELF_GAIN.store(g.clamp(0.0, 1.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+pub fn vibration_shelf_gain() -> f64 {
+    f64::from_bits(VIBRATION_SHELF_GAIN.load(std::sync::atomic::Ordering::Relaxed))
+}
 
 /// Cameras whose fused attitude carries the motor/prop vibration the cleanup addresses: the DJI
 /// O4 air units (O4 Lite/Pro). Other DJI cameras keep their attitude exactly as recorded.

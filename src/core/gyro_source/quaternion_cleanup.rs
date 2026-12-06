@@ -514,7 +514,7 @@ pub fn clean_quaternions_for(quaternions: &mut BTreeMap<i64, Quat64>, source: &s
     // the footage, but the camera does move there, and a hard cutoff would remove that motion.
     // Only on stretches that actually carried vibration; clean recordings keep the band intact.
     let mut series = if stats.changed() {
-        shelf_quats(&cleaned, fs, SHELF_LOW_HZ, SHELF_GAIN)
+        shelf_quats(&cleaned, fs, SHELF_LOW_HZ, super::vibration_shelf_gain())
     } else {
         cleaned
     };
