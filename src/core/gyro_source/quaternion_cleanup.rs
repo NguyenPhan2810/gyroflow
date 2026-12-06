@@ -345,6 +345,38 @@ fn shelf_quats(quats: &[RawQuat], fs: f64, low_hz: f64, gain: f64) -> Vec<RawQua
     out
 }
 
+/// The jelly fix stream: the camera's real intra-frame motion, scaled to what the footage shows.
+/// The attitude overreports it (~0.7 of the video at 2-5 Hz, ~0.4 above 5 Hz); the jelly correction
+/// needs that real motion, not the phantom vibration, so the stream is 1 below 2 Hz, 0.7 at 2-5,
+/// and 0.4 above. The main stabilization uses the 0.3 shelf separately; this stream is physical.
+pub fn filter_map_jelly(quaternions: &BTreeMap<i64, Quat64>) -> BTreeMap<i64, Quat64> {
+    if quaternions.len() < 8 { return quaternions.clone(); }
+    let times: Vec<i64> = quaternions.keys().copied().collect();
+    let qs: Vec<RawQuat> = quaternions.values().map(|q| {
+        let c = q.quaternion().coords;
+        normalize([c[3], c[0], c[1], c[2]])
+    }).collect();
+    let dt_us = median_dt_us(&times);
+    let fs = 1_000_000.0 / dt_us;
+    let low2 = lowpass_quats(&qs, fs, 2.0);
+    let low5 = lowpass_quats(&qs, fs, 5.0);
+    let low60 = lowpass_quats(&qs, fs, 60.0);
+    let mut series = Vec::with_capacity(qs.len());
+    for i in 0..qs.len() {
+        let mut q = [0.0f64; 4];
+        for c in 0..4 {
+            q[c] = 0.4 * low60[i][c] + 0.3 * low5[i][c] + 0.3 * low2[i][c];
+        }
+        series.push(normalize(q));
+    }
+    for i in 1..series.len() {
+        if dot(&series[i - 1], &series[i]) < 0.0 { series[i] = neg(&series[i]); }
+    }
+    times.iter().zip(series.iter()).map(|(ts, q)| {
+        (*ts, Quat64::from_quaternion(nalgebra::Quaternion::new(q[0], q[1], q[2], q[3])))
+    }).collect()
+}
+
 /// The same orientations filtered at `cutoff`, for the rolling shutter correction: it needs the
 /// camera's intra-frame motion, which the stabilization's lower cutoff removes (the jelly fix).
 pub fn filter_map(quaternions: &BTreeMap<i64, Quat64>, cutoff: f64) -> BTreeMap<i64, Quat64> {
