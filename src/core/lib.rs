@@ -1398,16 +1398,10 @@ impl StabilizationManager {
     pub fn set_imu_lpf(&self, lpf: f64) {
         self.gyro.write().imu_transforms.imu_lpf = lpf;
     }
-    /// Enables or disables the DJI quaternion vibration cleanup (`quaternion_cleanup`)
+    /// Enables or disables the gyro cleanup: Gyroflow's own low-pass filter at 2.5 Hz on the DJI
+    /// O4 attitude stream
     pub fn set_vibration_filter(&self, v: bool) {
         crate::gyro_source::set_vibration_filter_enabled(v);
-    }
-    /// The vibration filter's cutoff override; 0 uses the learned per-device cutoff
-    pub fn set_vibration_cutoff(&self, hz: f64) {
-        crate::gyro_source::set_vibration_cutoff_hz(hz);
-    }
-    pub fn set_vibration_shelf_gain(&self, g: f64) {
-        crate::gyro_source::set_vibration_shelf_gain(g);
     }
     /// The rolling shutter correction's own stream (the jelly fix)
     pub fn set_jelly_fix(&self, v: bool) {

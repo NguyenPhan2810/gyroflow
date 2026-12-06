@@ -281,6 +281,7 @@ MenuItem {
     CheckBoxWithContent {
         id: lpfcb;
         text: qsTr("Low pass filter");
+        visible: !root.vibrationProne;
         onCheckedChanged: {
             controller.set_imu_lpf(checked? lpf.value : 0);
             Qt.callLater(controller.recompute_gyro);
@@ -326,7 +327,7 @@ MenuItem {
         text: qsTr("Gyro data cleanup");
         checked: true;
         visible: root.vibrationProne;
-        tooltip: qsTr("Remove the wrong data from the DJI O4 attitude track: motor/prop vibration and ringing the camera didn't record. It learns the edge per camera/drone from the recording and keeps the camera's real motion; no tuning needed. Other DJI cameras keep their attitude as recorded.");
+        tooltip: qsTr("Clean the DJI O4 attitude with Gyroflow's own low-pass filter at 2.5 Hz: it removes the motor/prop vibration and ringing the camera didn't record and keeps the camera's real motion. Other DJI cameras keep their attitude as recorded.");
         onCheckedChanged: {
             controller.set_vibration_filter(checked);
             Qt.callLater(controller.recompute_gyro);
@@ -337,7 +338,7 @@ MenuItem {
         text: qsTr("Jelly fix");
         checked: true;
         visible: root.vibrationProne;
-        tooltip: qsTr("Use the camera's intra-frame motion at the vibration edge (5 Hz) for rolling shutter correction instead of the filtered stabilization stream. Turn off if the de-jello warp looks wrong.");
+        tooltip: qsTr("Use the raw attitude low-passed at 5 Hz for the rolling shutter correction instead of the stabilization stream, which removes the intra-frame motion it needs. Turn off if the de-jello warp looks wrong.");
         onCheckedChanged: {
             controller.set_jelly_fix(checked);
             Qt.callLater(controller.recompute_gyro);

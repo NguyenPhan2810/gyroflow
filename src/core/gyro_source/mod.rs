@@ -8,7 +8,6 @@ mod canon;
 mod motioncam;
 mod per_frame;
 mod segments;
-mod quaternion_cleanup;
 pub mod splines;
 pub mod optical_correction;
 pub use file_metadata::*;
@@ -87,29 +86,37 @@ pub fn set_vibration_filter_enabled(v: bool) {
 pub fn vibration_filter_enabled() -> bool {
     VIBRATION_FILTER.load(std::sync::atomic::Ordering::Relaxed)
 }
-/// The vibration cutoff: 2.5 Hz is the calibrated default (the setting that was good); 0 uses
-/// the learned per-device cutoff.
-static VIBRATION_CUTOFF: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(2.5f64.to_bits());
-pub fn set_vibration_cutoff_hz(hz: f64) {
-    VIBRATION_CUTOFF.store(hz.to_bits(), std::sync::atomic::Ordering::Relaxed);
-}
-pub fn vibration_cutoff_hz() -> f64 {
-    f64::from_bits(VIBRATION_CUTOFF.load(std::sync::atomic::Ordering::Relaxed))
-}
-/// The 2-5 Hz shelf gain: 0 removes the band (only below the shelf edge), 1 keeps it fully.
-/// The calibrated default is 0.3, from the footage/render measurements.
-static VIBRATION_SHELF_GAIN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0.3f64.to_bits());
-pub fn set_vibration_shelf_gain(g: f64) {
-    VIBRATION_SHELF_GAIN.store(g.clamp(0.0, 1.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
-}
-pub fn vibration_shelf_gain() -> f64 {
-    f64::from_bits(VIBRATION_SHELF_GAIN.load(std::sync::atomic::Ordering::Relaxed))
-}
-
 /// Cameras whose fused attitude carries the motor/prop vibration the cleanup addresses: the DJI
 /// O4 air units (O4 Lite/Pro). Other DJI cameras keep their attitude exactly as recorded.
 fn vibration_prone(source: &str) -> bool {
     source.starts_with("DJI O4")
+}
+
+/// The gyro cleanup: Gyroflow's own low-pass filter at 2.5 Hz on the fused attitude (the
+/// calibrated setting). The app's `Lowpass` does the filtering exactly as its Low pass filter
+/// would at that cutoff.
+fn cleaned_quaternions(mut quats: TimeQuat, duration_ms: f64) -> TimeQuat {
+    if quats.len() >= 8 && duration_ms > 0.0 {
+        let sample_rate = quats.len() as f64 / (duration_ms / 1000.0);
+        if let Err(e) = super::filtering::Lowpass::filter_quats_forward_backward(2.5, sample_rate, &mut quats) {
+            log::error!("Gyro cleanup filter error {:?}", e);
+        }
+    }
+    quats
+}
+
+/// The rolling shutter correction's stream (`jelly_fix`): the raw attitude low-passed at 5 Hz,
+/// since the stabilization stream's lower cutoff removes the intra-frame motion it needs. The
+/// app's own low-pass filter does the filtering.
+fn jelly_stream(quats: &TimeQuat, duration_ms: f64) -> TimeQuat {
+    let mut rs = quats.clone();
+    if rs.len() >= 8 && duration_ms > 0.0 {
+        let sample_rate = rs.len() as f64 / (duration_ms / 1000.0);
+        if let Err(e) = super::filtering::Lowpass::filter_quats_forward_backward(5.0, sample_rate, &mut rs) {
+            log::error!("Jelly stream filter error {:?}", e);
+        }
+    }
+    rs
 }
 
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
@@ -1136,19 +1143,15 @@ impl GyroSource {
         self.refresh_segments();
 
         if has_quats {
-            let mut quats = self.file_metadata.read().quaternions.clone();
+            let quats = self.file_metadata.read().quaternions.clone();
             let source = self.file_metadata.read().detected_source.clone().unwrap_or_default();
             let prone = vibration_prone(&source);
-            let rs_quats = if prone { quaternion_cleanup::filter_map(&quats, 5.0) } else { Default::default() };
-            // DJI air units can carry motor/prop vibration and airframe motion in their fused attitude
-            // (see `quaternion_cleanup`), gated by the motion data panel's Vibration filter. Quaternion
-            // files take this path (not `integrate`), so the cleanup has to run here too.
-            if vibration_filter_enabled() && prone {
-                if let Some(stats) = quaternion_cleanup::clean_quaternions_for(&mut quats, &source) {
-                    log::info!("DJI gyro cleanup: {stats}");
-                }
-            }
-            self.quaternions = Arc::new(quats);
+            // The rolling shutter correction reads the raw attitude at 5 Hz (`jelly_fix`): the stabilization
+            // stream's lower cutoff removes the intra-frame motion it needs.
+            let rs_quats = if prone { jelly_stream(&quats, self.duration_ms) } else { Default::default() };
+            // The gyro cleanup is Gyroflow's own low-pass filter at 2.5 Hz, gated by the motion data panel's
+            // toggle. Quaternion files take this path (not `integrate`), so it has to run here too.
+            self.quaternions = Arc::new(if vibration_filter_enabled() && prone { cleaned_quaternions(quats, self.duration_ms) } else { quats });
             self.rs_quaternions = Arc::new(rs_quats);
             self.integration_method = 0;
         }
@@ -1163,20 +1166,16 @@ impl GyroSource {
     }
     pub fn integrate(&mut self) {
         let file_metadata = self.file_metadata.read();
-        // DJI air units can carry motor/prop vibration and airframe motion in their fused attitude
-        // (see `quaternion_cleanup`). Cleaning happens here rather than when the file's metadata is
-        // parsed, so the motion data panel's Vibration filter can skip it and recompute.
-        let mut quats_source = file_metadata.quaternions.clone();
+        let quats_raw = file_metadata.quaternions.clone();
         let source = file_metadata.detected_source.clone().unwrap_or_default();
-        let rs_source = if vibration_prone(&source) {
-            quaternion_cleanup::filter_map(&quats_source, 5.0)
-        } else { Default::default() };
-        self.rs_quaternions = Arc::new(rs_source);
-        if vibration_filter_enabled() && vibration_prone(&source) {
-            if let Some(stats) = quaternion_cleanup::clean_quaternions_for(&mut quats_source, &source) {
-                log::info!("DJI gyro cleanup: {stats}");
-            }
-        }
+        let prone = vibration_prone(&source);
+        // The rolling shutter correction reads the raw attitude at 5 Hz (`jelly_fix`): the stabilization
+        // stream's lower cutoff removes the intra-frame motion it needs.
+        self.rs_quaternions = Arc::new(if prone { jelly_stream(&quats_raw, self.duration_ms) } else { Default::default() });
+        // The gyro cleanup is Gyroflow's own low-pass filter at 2.5 Hz, gated by the motion data panel's
+        // toggle. It runs here, not when the metadata is parsed, so turning the toggle off and recomputing
+        // gives the attitude back as recorded.
+        let mut quats_source = if vibration_filter_enabled() && prone { cleaned_quaternions(quats_raw, self.duration_ms) } else { quats_raw };
         // A video cut from recordings is integrated segment by segment, each from its own data: its motion is of another
         // moment than the segment's before it, and an integration across the boundary would carry that one's
         // orientation, bias and filter state into it (`segments`)
