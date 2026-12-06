@@ -1292,10 +1292,6 @@ impl GyroSource {
     /// have, once more for each part of a video cut from recordings
     pub fn recompute_smoothness(&self, alg: &dyn SmoothingAlgorithm, horizon_lock: super::smoothing::horizon::HorizonLock, compute_params: &mut crate::ComputeParams) -> (TimeQuat, (f64, f64, f64)) {
         let file_metadata = self.file_metadata.read();
-        // DJI O4 attitude is recorded in the airframe frame (x forward, z up/down); the horizon
-        // lock and the orientation indicator expect the camera frame (z forward). Only the absolute
-        // horizon reference needs the conversion; relative stabilization corrections cancel it.
-        let o4 = file_metadata.detected_source.as_deref().is_some_and(|s| s.starts_with("DJI O4"));
         // A video cut from recordings is smoothed segment by segment, each as a clip of its own: the smoothing of one
         // segment doesn't see the motion of another, of another moment, nor the jump in orientation between them
         let mut smoothed_quaternions = TimeQuat::new();
@@ -1318,17 +1314,17 @@ impl GyroSource {
                         let video = s.video_us(r);
                         optical_correction::hold_from(&mut held, video.start);
                         optical_correction::hold_to(&mut held, video.start, video.end);
-                        let mut smoothed = self.smooth_piece(alg, &horizon_lock, &held, &gravity, o4, duration_ms, compute_params);
+                        let mut smoothed = self.smooth_piece(alg, &horizon_lock, &held, &gravity, duration_ms, compute_params);
                         smoothed.retain(|t, _| (first..=last).contains(t));
                         smoothed
                     } else {
-                        self.smooth_piece(alg, &horizon_lock, &quats, &gravity, o4, duration_ms, compute_params)
+                        self.smooth_piece(alg, &horizon_lock, &quats, &gravity, duration_ms, compute_params)
                     };
                     smoothed_quaternions.append(&mut smoothed);
                 }
                 compute_params.smoothing_frames = all_frames;
             }
-            None => smoothed_quaternions = self.smooth_piece(alg, &horizon_lock, &self.quaternions, &file_metadata.gravity_vectors, o4, self.duration_ms, compute_params),
+            None => smoothed_quaternions = self.smooth_piece(alg, &horizon_lock, &self.quaternions, &file_metadata.gravity_vectors, self.duration_ms, compute_params),
         }
         drop(file_metadata);
 
@@ -1343,24 +1339,7 @@ impl GyroSource {
 
     /// The smoothed orientations of `quats`, the camera's orientations of a clip (or of a segment of one), lasting
     /// `duration_ms`, with the gravity vectors of the same time. `compute_params` are lent as `recompute_smoothness` lends them
-    /// Apply the horizon lock in the camera frame. The DJI O4 attitude is in the airframe frame
-    /// (x forward); the lock's absolute horizon math expects z forward, so convert the quaternions
-    /// and gravity vectors around it and convert back. Relative corrections cancel the conversion.
-    fn lock_horizon(&self, horizon_lock: &super::smoothing::horizon::HorizonLock, smoothed: &mut TimeQuat, org: &TimeQuat, gravity: &Option<TimeVec>, o4: bool, compute_params: &mut crate::ComputeParams) {
-        if o4 {
-            let c = Quat64::from_quaternion(nalgebra::Quaternion::new(0.5, 0.5, 0.5, 0.5));
-            let ci = c.inverse();
-            let org_cam: TimeQuat = org.iter().map(|(t, q)| (*t, *q * c)).collect();
-            let gravity_cam = gravity.as_ref().map(|g| g.iter().map(|(t, v)| (*t, ci * *v)).collect::<TimeVec>());
-            for q in smoothed.values_mut() { *q = *q * c; }
-            horizon_lock.lock(smoothed, &org_cam, &gravity_cam, self.use_gravity_vectors, self.integration_method, compute_params);
-            for q in smoothed.values_mut() { *q = *q * ci; }
-        } else {
-            horizon_lock.lock(smoothed, org, gravity, self.use_gravity_vectors, self.integration_method, compute_params);
-        }
-    }
-
-    fn smooth_piece(&self, alg: &dyn SmoothingAlgorithm, horizon_lock: &super::smoothing::horizon::HorizonLock, quats: &TimeQuat, gravity_vectors: &Option<TimeVec>, o4: bool, duration_ms: f64, compute_params: &mut crate::ComputeParams) -> TimeQuat {
+    fn smooth_piece(&self, alg: &dyn SmoothingAlgorithm, horizon_lock: &super::smoothing::horizon::HorizonLock, quats: &TimeQuat, gravity_vectors: &Option<TimeVec>, duration_ms: f64, compute_params: &mut crate::ComputeParams) -> TimeQuat {
         let mut smoothed_quaternions = quats.clone();
 
         for (ts, q) in smoothed_quaternions.iter_mut() {
@@ -1376,7 +1355,7 @@ impl GyroSource {
 
         if true {
             // Lock horizon, then smooth
-            self.lock_horizon(horizon_lock, &mut smoothed_quaternions, quats, gravity_vectors, o4, compute_params);
+            horizon_lock.lock(&mut smoothed_quaternions, quats, gravity_vectors, self.use_gravity_vectors, self.integration_method, compute_params);
             let locked_quaternions = smoothed_quaternions;
             smoothed_quaternions = alg.smooth_with_original(&locked_quaternions, quats, duration_ms, compute_params);
 
@@ -1400,7 +1379,7 @@ impl GyroSource {
         } else {
             // Smooth, then lock horizon
             smoothed_quaternions = alg.smooth(&smoothed_quaternions, duration_ms, compute_params);
-            self.lock_horizon(horizon_lock, &mut smoothed_quaternions, quats, gravity_vectors, o4, compute_params);
+            horizon_lock.lock(&mut smoothed_quaternions, quats, gravity_vectors, self.use_gravity_vectors, self.integration_method, compute_params);
         }
         smoothed_quaternions
     }
