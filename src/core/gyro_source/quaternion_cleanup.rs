@@ -31,7 +31,7 @@ const SHELF_LOW_HZ: f64 = 1.75;
 /// Gain on the 2-5 Hz band. The attitude track carries about 1.4x the camera's actual rotation
 /// there (measured against the footage), so it is scaled down instead of deleted: the real
 /// motion stays, and the stabilizer's phantom correction in that band shrinks.
-const SHELF_GAIN: f64 = 0.7;
+const SHELF_GAIN: f64 = 0.3;
 const MAX_CUTOFF_HZ: f64 = 10.0;
 /// A cutoff is above the vibration edge when what it removes is this small: only vibration and
 /// ringing are left above it, while the camera's real motion (pans, turbulence, wobble) stays.
@@ -708,10 +708,12 @@ mod tests {
         let (times, qs) = synth(8000, 500, 0.0, 30.0, 3.0);
         let shelfed = shelf_quats(&qs, 2000.0, SHELF_LOW_HZ, SHELF_GAIN);
         let ratio = rate_rms(&times, &shelfed) / rate_rms(&times, &qs);
-        assert!((0.6..=0.85).contains(&ratio), "3 Hz shelf ratio {ratio}");
+        let expected = SHELF_GAIN + (1.0 - SHELF_GAIN) * 0.10;
+        assert!((ratio - expected).abs() < 0.15, "3 Hz shelf ratio {ratio}, expected ~{expected}");
         let (times, qs) = synth(8000, 500, 0.0, 30.0, 1.0);
         let shelfed = shelf_quats(&qs, 2000.0, SHELF_LOW_HZ, SHELF_GAIN);
         let ratio = rate_rms(&times, &shelfed) / rate_rms(&times, &qs);
-        assert!((0.9..=1.1).contains(&ratio), "1 Hz shelf ratio {ratio}");
+        let expected = SHELF_GAIN + (1.0 - SHELF_GAIN) * 0.90;
+        assert!((ratio - expected).abs() < 0.10, "1 Hz shelf ratio {ratio}, expected ~{expected}");
     }
 }
