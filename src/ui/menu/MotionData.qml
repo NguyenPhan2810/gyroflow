@@ -337,7 +337,7 @@ MenuItem {
         text: qsTr("Jelly fix");
         checked: true;
         visible: root.vibrationProne;
-        tooltip: qsTr("Use the camera's real intra-frame motion (scaled to the footage) for rolling shutter correction instead of the filtered stabilization stream. Turn off if the de-jello warp looks wrong.");
+        tooltip: qsTr("Use the camera's intra-frame motion at the vibration edge (5 Hz) for rolling shutter correction instead of the filtered stabilization stream. Turn off if the de-jello warp looks wrong.");
         onCheckedChanged: {
             controller.set_jelly_fix(checked);
             Qt.callLater(controller.recompute_gyro);

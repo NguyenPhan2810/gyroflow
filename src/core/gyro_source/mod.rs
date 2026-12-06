@@ -1138,7 +1138,7 @@ impl GyroSource {
             let mut quats = self.file_metadata.read().quaternions.clone();
             let source = self.file_metadata.read().detected_source.clone().unwrap_or_default();
             let prone = vibration_prone(&source);
-            let rs_quats = if prone { quaternion_cleanup::filter_map_jelly(&quats) } else { Default::default() };
+            let rs_quats = if prone { quaternion_cleanup::filter_map(&quats, 5.0) } else { Default::default() };
             // DJI air units can carry motor/prop vibration and airframe motion in their fused attitude
             // (see `quaternion_cleanup`), gated by the motion data panel's Vibration filter. Quaternion
             // files take this path (not `integrate`), so the cleanup has to run here too.
@@ -1168,7 +1168,7 @@ impl GyroSource {
         let mut quats_source = file_metadata.quaternions.clone();
         let source = file_metadata.detected_source.clone().unwrap_or_default();
         let rs_source = if vibration_prone(&source) {
-            quaternion_cleanup::filter_map_jelly(&quats_source)
+            quaternion_cleanup::filter_map(&quats_source, 5.0)
         } else { Default::default() };
         self.rs_quaternions = Arc::new(rs_source);
         if vibration_filter_enabled() && vibration_prone(&source) {
