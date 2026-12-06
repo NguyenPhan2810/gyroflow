@@ -87,8 +87,9 @@ pub fn set_vibration_filter_enabled(v: bool) {
 pub fn vibration_filter_enabled() -> bool {
     VIBRATION_FILTER.load(std::sync::atomic::Ordering::Relaxed)
 }
-/// The vibration cutoff override; 0 uses the learned per-device cutoff.
-static VIBRATION_CUTOFF: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The vibration cutoff: 2.5 Hz is the calibrated default (the setting that was good); 0 uses
+/// the learned per-device cutoff.
+static VIBRATION_CUTOFF: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(2.5f64.to_bits());
 pub fn set_vibration_cutoff_hz(hz: f64) {
     VIBRATION_CUTOFF.store(hz.to_bits(), std::sync::atomic::Ordering::Relaxed);
 }
