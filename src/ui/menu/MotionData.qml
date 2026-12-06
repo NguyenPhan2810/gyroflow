@@ -323,59 +323,13 @@ MenuItem {
     }
     CheckBoxWithContent {
         id: vibfiltercb;
-        text: qsTr("Vibration filter");
+        text: qsTr("Gyro data cleanup");
         checked: true;
         visible: root.vibrationProne;
-        tooltip: qsTr("Remove motor/prop vibration from the attitude data of DJI O4 air units (O4 Lite/Pro). The filter learns the vibration edge per camera/drone from the recording, so the camera's real motion is kept for stabilization. Other DJI cameras keep their attitude as recorded.");
+        tooltip: qsTr("Remove the wrong data from the DJI O4 attitude track: motor/prop vibration and ringing the camera didn't record. It learns the edge per camera/drone from the recording and keeps the camera's real motion; no tuning needed. Other DJI cameras keep their attitude as recorded.");
         onCheckedChanged: {
             controller.set_vibration_filter(checked);
             Qt.callLater(controller.recompute_gyro);
-        }
-    }
-    Label {
-        text: qsTr("Vibration cutoff");
-        width: parent.width;
-        visible: root.vibrationProne;
-        tooltip: qsTr("Auto (0) uses the edge learned for this camera/drone. The 2-5 Hz band is scaled down to the camera's actual motion so the real movement stays; this slider sets where the remaining vibration is cut. Lower removes more, higher keeps more.");
-        SliderWithField {
-            id: vibcutoff;
-            width: parent.width;
-            from: 0; to: 10; defaultValue: 0; value: 0;
-            unit: " Hz"; precision: 1;
-            enabled: vibfiltercb.checked;
-            slider.stepSize: 0.1;
-            onValueChanged: vibcutoffTimer.restart();
-            Timer {
-                id: vibcutoffTimer;
-                interval: 150;
-                onTriggered: {
-                    controller.set_vibration_cutoff(vibcutoff.value);
-                    Qt.callLater(controller.recompute_gyro);
-                }
-            }
-        }
-    }
-    Label {
-        text: qsTr("2-5 Hz strength");
-        width: parent.width;
-        visible: root.vibrationProne;
-        tooltip: qsTr("How much of the 2-5 Hz band to keep. 30% is the calibrated setting; 0% removes the band (only below 1.75 Hz), which is smoother but can feel over-stabilized; 100% keeps it fully and lets more vibration through.");
-        SliderWithField {
-            id: vibstrength;
-            width: parent.width;
-            from: 0; to: 100; defaultValue: 30; value: 30;
-            unit: "%"; precision: 0;
-            enabled: vibfiltercb.checked;
-            slider.stepSize: 1;
-            onValueChanged: vibstrengthTimer.restart();
-            Timer {
-                id: vibstrengthTimer;
-                interval: 150;
-                onTriggered: {
-                    controller.set_vibration_shelf_gain(vibstrength.value / 100.0);
-                    Qt.callLater(controller.recompute_gyro);
-                }
-            }
         }
     }
     CheckBoxWithContent {
@@ -383,7 +337,7 @@ MenuItem {
         text: qsTr("Jelly fix");
         checked: true;
         visible: root.vibrationProne;
-        tooltip: qsTr("Use the camera's intra-frame motion (5 Hz) for rolling shutter correction instead of the heavily filtered stabilization stream. Turn off if the de-jello warp looks wrong.");
+        tooltip: qsTr("Use the camera's intra-frame motion (raw attitude) for rolling shutter correction instead of the filtered stabilization stream. Turn off if the de-jello warp looks wrong.");
         onCheckedChanged: {
             controller.set_jelly_fix(checked);
             Qt.callLater(controller.recompute_gyro);
