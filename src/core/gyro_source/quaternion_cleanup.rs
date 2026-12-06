@@ -512,7 +512,12 @@ pub fn clean_quaternions_for(quaternions: &mut BTreeMap<i64, Quat64>, source: &s
     // gratuitous sign flips. A flip is the same orientation, so this changes nothing physical.
     // Scale the 2-5 Hz band instead of deleting it: the attitude overreports it relative to
     // the footage, but the camera does move there, and a hard cutoff would remove that motion.
-    let mut series = shelf_quats(&cleaned, fs, SHELF_LOW_HZ, SHELF_GAIN);
+    // Only on stretches that actually carried vibration; clean recordings keep the band intact.
+    let mut series = if stats.changed() {
+        shelf_quats(&cleaned, fs, SHELF_LOW_HZ, SHELF_GAIN)
+    } else {
+        cleaned
+    };
     for i in 1..series.len() {
         if dot(&series[i - 1], &series[i]) < 0.0 {
             series[i] = neg(&series[i]);

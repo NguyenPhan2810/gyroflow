@@ -336,7 +336,7 @@ MenuItem {
         text: qsTr("Vibration cutoff");
         width: parent.width;
         visible: root.vibrationProne;
-        tooltip: qsTr("Auto (0) uses the cutoff learned for this camera/drone. Lower removes more vibration but also more real motion; higher keeps more motion but lets more vibration through.");
+        tooltip: qsTr("Auto (0) uses the edge learned for this camera/drone. The 2-5 Hz band is scaled down to the camera's actual motion so the real movement stays; this slider sets where the remaining vibration is cut. Lower removes more, higher keeps more.");
         SliderWithField {
             id: vibcutoff;
             width: parent.width;
